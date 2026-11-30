@@ -417,8 +417,8 @@ func (e *Output) buildBulkableRequest(p *pendingBulkIndex, onError func(err erro
 			if biri.Type != "" {
 				errType = biri.Type
 			}
-			if biri.Reason != nil {
-				errReason = *biri.Reason
+			if res := biri.Reason; res != nil && *res != "" {
+				errReason = *res
 			}
 		}
 
