@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	os "github.com/opensearch-project/opensearch-go/v4"
-	osapi "github.com/opensearch-project/opensearch-go/v4/opensearchapi"
+	os "github.com/opensearch-project/opensearch-go/v5"
+	osapi "github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 
 	"github.com/ory/dockertest/v4"
 	"github.com/stretchr/testify/assert"
@@ -57,18 +57,25 @@ func TestIntegration(t *testing.T) {
 	urls := []string{fmt.Sprintf("http://127.0.0.1:%v", resource.GetPort("9200/tcp"))}
 
 	var client *osapi.Client
-
 	if err = pool.Retry(t.Context(), 0, func() error {
-		opts := os.Config{
+		var cerr error
+		client, cerr = osapi.NewClient(osapi.Config{Client: os.Config{
 			Addresses: urls,
 			Transport: http.DefaultTransport,
+			// HACK: Discovery would route to the container's internal publish_address.
+			DiscoverNodesOnStart:  new(false),
+			DiscoverNodesInterval: -1,
+		}})
+		if cerr != nil {
+			return cerr
 		}
+		_, cerr = client.Info(t.Context(), nil)
+		return cerr
+	}); err != nil {
+		t.Fatalf("Could not connect to docker resource: %s", err)
+	}
 
-		var cerr error
-		client, cerr = osapi.NewClient(osapi.Config{Client: opts})
-
-		if cerr == nil {
-			index := `{
+	index := `{
 	"settings":{
 		"number_of_shards": 1,
 		"number_of_replicas": 0
@@ -86,19 +93,16 @@ func TestIntegration(t *testing.T) {
 		}
 	}
 }`
-			_, cerr = doRequest(context.Background(), client, http.MethodPut, osapi.IndicesCreateReq{
-				Index: "test_conn_index",
-				Body:  strings.NewReader(index),
-			})
-			if cerr == nil {
-				_, cerr = doRequest(context.Background(), client, http.MethodPut, osapi.IndicesCreateReq{
-					Index: "test_conn_index_2",
-					Body:  strings.NewReader(index),
-				})
-			}
-			if cerr == nil {
-				// Create index template for data stream
-				template := `{
+	for _, name := range []string{"test_conn_index", "test_conn_index_2"} {
+		_, err = client.Indices.Create(t.Context(), osapi.IndicesCreateReq{
+			Index:      name,
+			BodyReader: strings.NewReader(index),
+		})
+		require.NoError(t, err)
+	}
+
+	// Create index template for data stream
+	template := `{
 	"index_patterns": ["test_datastream*"],
 	"data_stream": {},
 	"priority": 100,
@@ -124,24 +128,16 @@ func TestIntegration(t *testing.T) {
 		}
 	}
 }`
+	_, err = client.Indices.PutIndexTemplate(t.Context(), osapi.IndicesPutIndexTemplateReq{
+		Name:       "test_datastream_template",
+		BodyReader: strings.NewReader(template),
+	})
+	require.NoError(t, err)
 
-				_, cerr = doRequest(context.Background(), client, http.MethodPut, osapi.IndexTemplateCreateReq{
-					IndexTemplate: "test_datastream_template",
-					Body:          strings.NewReader(template),
-				})
-			}
-			if cerr == nil {
-				// Create an index to trigger data stream creation
-				_, cerr = doRequest(context.Background(), client, http.MethodPut, osapi.DataStreamCreateReq{
-					DataStream: "test_datastream",
-				})
-			}
-
-		}
-		return cerr
-	}); err != nil {
-		t.Fatalf("Could not connect to docker resource: %s", err)
-	}
+	_, err = client.Indices.CreateDataStream(t.Context(), osapi.IndicesCreateDataStreamReq{
+		Name: "test_datastream",
+	})
+	require.NoError(t, err)
 
 	t.Run("TestOpenSearchNoIndex", func(te *testing.T) {
 		testOpenSearchNoIndex(urls, client, te)
@@ -215,29 +211,9 @@ action: index
 
 	for i := range 3 {
 		id := fmt.Sprintf("foo-%v", i+1)
-		get, err := doRequest(ctx, client, http.MethodGet, osapi.DocumentGetReq{
-			Index:      "does_not_exist",
-			DocumentID: id,
-		})
+		_, err := client.Document.Get(ctx, osapi.GetReq{Index: "does_not_exist", ID: id})
 		require.NoError(t, err, id)
-		assert.False(t, get.IsError())
 	}
-}
-
-// doRequest performs a raw request so tests can inspect the status code and
-// body of error responses, which the typed opensearchapi methods turn into errors.
-func doRequest(ctx context.Context, client *osapi.Client, method string, req os.Request) (*os.Response, error) {
-	return os.Do[os.NoBody](ctx, client.Client, method, req, nil)
-}
-
-func resEqualsJSON(t testing.TB, res *os.Response, exp string) {
-	t.Helper()
-	var tmp struct {
-		Source json.RawMessage `json:"_source"`
-	}
-	dec := json.NewDecoder(res.Body)
-	require.NoError(t, dec.Decode(&tmp))
-	assert.JSONEq(t, exp, string(tmp.Source))
 }
 
 func testOpenSearchParallelWrites(urls []string, client *osapi.Client, t *testing.T) {
@@ -280,14 +256,9 @@ action: index
 	wg.Wait()
 
 	for id, exp := range docs {
-		get, err := doRequest(ctx, client, http.MethodGet, osapi.DocumentGetReq{
-			Index:      "new_index_parallel_writes",
-			DocumentID: id,
-		})
+		res, err := client.Document.Get(ctx, osapi.GetReq{Index: "new_index_parallel_writes", ID: id})
 		require.NoError(t, err, id)
-		assert.False(t, get.IsError())
-
-		resEqualsJSON(t, get, exp)
+		assert.JSONEq(t, exp, string(res.Source))
 	}
 }
 
@@ -347,14 +318,9 @@ action: index
 	}
 	for i := range N {
 		id := fmt.Sprintf("foo-%v", i+1)
-		get, err := doRequest(ctx, client, http.MethodGet, osapi.DocumentGetReq{
-			Index:      "test_conn_index",
-			DocumentID: id,
-		})
+		res, err := client.Document.Get(ctx, osapi.GetReq{Index: "test_conn_index", ID: id})
 		require.NoError(t, err, id)
-		assert.False(t, get.IsError())
-
-		resEqualsJSON(t, get, string(testMsgs[i]))
+		assert.JSONEq(t, string(testMsgs[i]), string(res.Source))
 	}
 }
 
@@ -387,14 +353,9 @@ action: index
 	}
 	for i := range N {
 		id := fmt.Sprintf("bar-%v", i+1)
-		get, err := doRequest(ctx, client, http.MethodGet, osapi.DocumentGetReq{
-			Index:      "test_conn_index",
-			DocumentID: id,
-		})
+		res, err := client.Document.Get(ctx, osapi.GetReq{Index: "test_conn_index", ID: id})
 		require.NoError(t, err, id)
-		assert.False(t, get.IsError())
-
-		resEqualsJSON(t, get, string(testMsgs[i]))
+		assert.JSONEq(t, string(testMsgs[i]), string(res.Source))
 	}
 }
 
@@ -428,14 +389,9 @@ action: index
 
 	for i := range N {
 		id := fmt.Sprintf("baz-%v", i+1)
-		get, err := doRequest(ctx, client, http.MethodGet, osapi.DocumentGetReq{
-			Index:      "test_conn_index",
-			DocumentID: id,
-		})
+		res, err := client.Document.Get(ctx, osapi.GetReq{Index: "test_conn_index", ID: id})
 		require.NoError(t, err, id)
-		assert.False(t, get.IsError())
-
-		resEqualsJSON(t, get, string(testMsg[i]))
+		assert.JSONEq(t, string(testMsg[i]), string(res.Source))
 	}
 }
 
@@ -471,14 +427,9 @@ action: ${! @elastic_action }
 
 	for i := range N {
 		id := fmt.Sprintf("buz-%v", i+1)
-		get, err := doRequest(ctx, client, http.MethodGet, osapi.DocumentGetReq{
-			Index:      "test_conn_index",
-			DocumentID: id,
-		})
+		res, err := client.Document.Get(ctx, osapi.GetReq{Index: "test_conn_index", ID: id})
 		require.NoError(t, err, id)
-		assert.False(t, get.IsError())
-
-		resEqualsJSON(t, get, string(testMsg[i]))
+		assert.JSONEq(t, string(testMsg[i]), string(res.Source))
 	}
 
 	// Set elastic_action to deleted for some message parts
@@ -490,19 +441,16 @@ action: ${! @elastic_action }
 
 	for i := range N {
 		id := fmt.Sprintf("buz-%v", i+1)
-		get, err := doRequest(ctx, client, http.MethodGet, osapi.DocumentGetReq{
-			Index:      "test_conn_index",
-			DocumentID: id,
-		})
-		require.NoError(t, err, id)
 
 		partAction, _ := testBatch[i].MetaGet("elastic_action")
 		if partAction == "delete" {
-			assert.True(t, get.IsError())
+			res, err := client.Document.Get(ctx, osapi.GetReq{Index: "test_conn_index", ID: id})
+			require.Error(t, err, id)
+			assert.Equal(t, http.StatusNotFound, res.Inspect().Response.StatusCode, id)
 		} else {
-			assert.False(t, get.IsError())
-
-			resEqualsJSON(t, get, string(testMsg[i]))
+			res, err := client.Document.Get(ctx, osapi.GetReq{Index: "test_conn_index", ID: id})
+			require.NoError(t, err, id)
+			assert.JSONEq(t, string(testMsg[i]), string(res.Source))
 		}
 	}
 
@@ -524,20 +472,9 @@ action: delete
 	}))
 
 	// Verify the document was not found
-	get, err := doRequest(ctx, client, http.MethodGet, osapi.DocumentGetReq{
-		Index:      "test_conn_index",
-		DocumentID: "non-existing-id",
-	})
-	require.NoError(t, err)
-	if get.IsError() {
-		if respCode := get.StatusCode; respCode == http.StatusNotFound {
-			// Document was not found, as expected
-		} else {
-			t.Errorf("Unexpected error deleting non-existing document: %d", respCode)
-		}
-	} else {
-		t.Errorf("Expected error deleting non-existing document")
-	}
+	res, err := client.Document.Get(ctx, osapi.GetReq{Index: "test_conn_index", ID: "non-existing-id"})
+	require.Error(t, err, "non-existing-id")
+	assert.Equal(t, http.StatusNotFound, res.Inspect().Response.StatusCode, "non-existing-id")
 }
 
 func testOpenSearchBatchIDCollision(urls []string, client *osapi.Client, t *testing.T) {
@@ -572,14 +509,9 @@ action: index
 
 	for i := range 2 {
 		index, _ := testBatch[i].MetaGet("index")
-		get, err := doRequest(ctx, client, http.MethodGet, osapi.DocumentGetReq{
-			Index:      index,
-			DocumentID: "bar-id",
-		})
-		require.NoError(t, err)
-		assert.False(t, get.IsError())
-
-		resEqualsJSON(t, get, string(testMsg[i]))
+		res, err := client.Document.Get(ctx, osapi.GetReq{Index: index, ID: "bar-id"})
+		require.NoError(t, err, "bar-id")
+		assert.JSONEq(t, string(testMsg[i]), string(res.Source))
 	}
 
 	// testing sequential updates to a document created above
@@ -601,21 +533,13 @@ action: update
 	}
 	require.NoError(t, m2.WriteBatch(ctx, testBatch))
 
-	get, err := doRequest(ctx, client, http.MethodGet, osapi.DocumentGetReq{
-		Index:      "test_conn_index",
-		DocumentID: "bar-id",
-	})
+	var source map[string]any
+	res, err := client.Document.Get(ctx, osapi.GetReq{Index: "test_conn_index", ID: "bar-id"})
 	require.NoError(t, err)
-	assert.False(t, get.IsError())
+	require.NoError(t, json.Unmarshal(res.Source, &source))
 
-	var tmp struct {
-		Source map[string]any `json:"_source"`
-	}
-	dec := json.NewDecoder(get.Body)
-	require.NoError(t, dec.Decode(&tmp))
-
-	assert.Equal(t, "updated", tmp.Source["user"])
-	assert.Equal(t, "goodbye", tmp.Source["message"])
+	assert.Equal(t, "updated", source["user"])
+	assert.Equal(t, "goodbye", source["message"])
 }
 
 func testOpenSearchDataStream(urls []string, client *osapi.Client, t *testing.T) {
@@ -645,36 +569,19 @@ action: create
 	err := m.WriteBatch(ctx, testBatch)
 	require.NoError(t, err, "Failed to write batch to data stream")
 
-	_, err = doRequest(ctx, client, http.MethodPost, osapi.IndicesRefreshReq{
-		Index: []string{"test_datastream"},
+	_, err = client.Indices.Refresh(ctx, &osapi.IndicesRefreshReq{
+		Indices: []string{"test_datastream"},
 	})
 	require.NoError(t, err, "Failed to refresh data stream")
 
-	searchReq := osapi.SearchReq{
+	// No query body means match_all.
+	searchRes, err := client.Search(ctx, &osapi.SearchReq{
 		Indices: []string{"test_datastream"},
-		Body: strings.NewReader(`{
-			"query": {
-				"match_all": {}
-			}
-		}`),
-	}
-	searchRes, err := doRequest(ctx, client, http.MethodPost, searchReq)
+	})
 	require.NoError(t, err)
-	assert.False(t, searchRes.IsError())
-
-	var result struct {
-		Hits struct {
-			Hits []struct {
-				Source json.RawMessage `json:"_source"`
-			} `json:"hits"`
-		} `json:"hits"`
-	}
-	dec := json.NewDecoder(searchRes.Body)
-	require.NoError(t, dec.Decode(&result))
 
 	// Verify the number of hits matches the number of messages sent
-	assert.Len(t, result.Hits.Hits, N, "Expected %d documents in the data stream", N)
-
+	assert.Len(t, searchRes.Hits.Hits, N, "Expected %d documents in the data stream", N)
 }
 
 func testOpenSearchBatchCreate(urls []string, client *osapi.Client, t *testing.T) {
@@ -708,22 +615,9 @@ action: index
 	require.NoError(t, o.WriteBatch(ctx, testBatch))
 
 	for i := range 2 {
-
-		get, err := doRequest(ctx, client, http.MethodGet, osapi.DocumentGetReq{
-			Index:      "test_index",
-			DocumentID: strconv.Itoa(i),
-		})
-		require.NoError(t, err)
-		assert.Equal(t, 200, get.StatusCode)
-
-		var source map[string]any
-		err = json.NewDecoder(get.Body).Decode(&source)
-		require.NoError(t, err)
-
-		sourceBytes, err := json.Marshal(source["_source"])
-		require.NoError(t, err)
-
-		assert.Equal(t, string(testMsg[i]), string(sourceBytes))
+		res, err := client.Document.Get(ctx, osapi.GetReq{Index: "test_index", ID: strconv.Itoa(i)})
+		require.NoError(t, err, strconv.Itoa(i))
+		assert.JSONEq(t, string(testMsg[i]), string(res.Source))
 	}
 
 	// test successful create action:
@@ -744,25 +638,13 @@ action: create
 	}
 	require.NoError(t, o2.WriteBatch(ctx, testBatch))
 
-	get, err := doRequest(ctx, client, http.MethodGet, osapi.DocumentGetReq{
-		Index:      "test_index",
-		DocumentID: "3",
-	})
-	require.NoError(t, err)
-	assert.Equal(t, 200, get.StatusCode)
-
 	var doc struct {
 		Message string `json:"message"`
 		User    string `json:"user"`
 	}
-
-	var source map[string]any
-	err = json.NewDecoder(get.Body).Decode(&source)
+	res, err := client.Document.Get(ctx, osapi.GetReq{Index: "test_index", ID: "3"})
 	require.NoError(t, err)
-
-	sourceBytes, err := json.Marshal(source["_source"])
-	require.NoError(t, err)
-	require.NoError(t, json.Unmarshal(sourceBytes, &doc))
+	require.NoError(t, json.Unmarshal(res.Source, &doc))
 	assert.Equal(t, "3", doc.User)
 	assert.Equal(t, "hello world", doc.Message)
 

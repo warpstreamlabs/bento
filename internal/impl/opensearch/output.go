@@ -11,8 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
-	"github.com/opensearch-project/opensearch-go/v4/opensearchutil"
+	"github.com/opensearch-project/opensearch-go/v5"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchutil"
 
 	"github.com/warpstreamlabs/bento/internal/impl/aws/config"
 	"github.com/warpstreamlabs/bento/public/service"
@@ -69,7 +70,14 @@ type esoConfig struct {
 }
 
 func esoConfigFromParsed(pConf *service.ParsedConfig) (conf esoConfig, err error) {
-	conf.clientOpts = opensearchapi.Config{}
+	conf.clientOpts = opensearchapi.Config{
+		Client: opensearch.Config{
+			// TODO(gregfurman): Disable routing requests to each node's publish_address
+			// to preserve opensearch-go v4 behaviour. However, these params should be configurable.
+			DiscoverNodesOnStart:  new(false),
+			DiscoverNodesInterval: -1,
+		},
+	}
 
 	var tmpURLs []string
 	if tmpURLs, err = pConf.FieldStringList(esoFieldURLs); err != nil {
@@ -289,22 +297,11 @@ func (e *Output) WriteBatch(ctx context.Context, msg service.MessageBatch) error
 		return err
 	}
 
-	// NewBulkIndexer panics if its context is cancelled while the workers are
-	// starting (opensearch-project/opensearch-go#1392), so the batch context is
-	// only linked to the workers once it has returned.
-	workerCtx, cancelWorkers := context.WithCancel(context.WithoutCancel(ctx))
-	defer cancelWorkers()
-
 	start := time.Now()
 	b, _ := opensearchutil.NewBulkIndexer(opensearchutil.BulkIndexerConfig{
-		Client: e.client,
-		// Bound the indexer workers and their flushes to the batch context;
-		// otherwise flushes run under context.Background() and ignore its
-		// cancellation.
-		Context: workerCtx,
+		Client:  e.client,
+		Context: ctx,
 	})
-	stop := context.AfterFunc(ctx, cancelWorkers)
-	defer stop()
 
 	var bErrMut sync.Mutex
 	var bErr *service.BatchError
@@ -421,8 +418,8 @@ func (e *Output) buildBulkableRequest(p *pendingBulkIndex, onError func(err erro
 			if biri.Error.Type != "" {
 				errType = biri.Error.Type
 			}
-			if biri.Error.Reason != "" {
-				errReason = biri.Error.Reason
+			if biri.Error.Reason != nil {
+				errReason = *biri.Error.Reason
 			}
 		}
 
