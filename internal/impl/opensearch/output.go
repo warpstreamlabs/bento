@@ -400,26 +400,25 @@ func (e *Output) buildBulkableRequest(p *pendingBulkIndex, onError func(err erro
 		return nil, fmt.Errorf("opensearch action '%s' is not allowed", p.Action)
 	}
 
-	r.OnFailure = func(
+	r.OnError = func(
 		ctx context.Context,
 		bii opensearchutil.BulkIndexerItem,
-		biri opensearchapi.BulkRespItem,
-		err error,
+		bErr *opensearchutil.BulkError,
 	) {
-		if err != nil {
+		if err := bErr.Err; err != nil {
 			onError(err)
 			return
 		}
 
-		errType := fmt.Sprintf("status %v", biri.Status)
+		errType := fmt.Sprintf("status %v", bErr.Status)
 		errReason := "unknown error"
 
-		if biri.Error != nil {
-			if biri.Error.Type != "" {
-				errType = biri.Error.Type
+		if biri := bErr.Resp.Error; biri != nil {
+			if biri.Type != "" {
+				errType = biri.Type
 			}
-			if biri.Error.Reason != nil {
-				errReason = *biri.Error.Reason
+			if biri.Reason != nil {
+				errReason = *biri.Reason
 			}
 		}
 
