@@ -71,9 +71,17 @@ func init() {
 
 //------------------------------------------------------------------------------
 
+// fileSystem is the subset of the service filesystem this output writes through.
+// fs is nil in production and then nm.FS() is used; tests set fs so Close can fail.
+type fileSystem interface {
+	MkdirAll(path string, perm fs.FileMode) error
+	OpenFile(name string, flag int, perm fs.FileMode) (fs.File, error)
+}
+
 type fileWriter struct {
 	log *service.Logger
 	nm  *service.Resources
+	fs  fileSystem
 
 	path       *service.InterpolatedString
 	suffixFn   codec.SuffixFn
@@ -82,6 +90,13 @@ type fileWriter struct {
 	handleMut  sync.Mutex
 	handlePath string
 	handle     io.WriteCloser
+}
+
+func (w *fileWriter) filesystem() fileSystem {
+	if w.fs != nil {
+		return w.fs
+	}
+	return w.nm.FS()
 }
 
 func newFileWriter(path *service.InterpolatedString, codecStr string, mgr *service.Resources) (*fileWriter, error) {
@@ -149,11 +164,11 @@ func (w *fileWriter) Write(ctx context.Context, msg *service.Message) error {
 		flag |= os.O_TRUNC
 	}
 
-	if err := w.nm.FS().MkdirAll(filepath.Dir(path), fs.FileMode(0o777)); err != nil {
+	if err := w.filesystem().MkdirAll(filepath.Dir(path), fs.FileMode(0o777)); err != nil {
 		return err
 	}
 
-	file, err := w.nm.FS().OpenFile(path, flag, fs.FileMode(0o666))
+	file, err := w.filesystem().OpenFile(path, flag, fs.FileMode(0o666))
 	if err != nil {
 		return err
 	}
@@ -172,10 +187,11 @@ func (w *fileWriter) Write(ctx context.Context, msg *service.Message) error {
 
 	if w.appendMode {
 		w.handle = handle
-	} else {
-		_ = handle.Close()
+		return nil
 	}
-	return nil
+	// Codecs such as all-bytes replace the file. The write is only durable
+	// once Close succeeds, so a close error must fail the message.
+	return handle.Close()
 }
 
 func (w *fileWriter) Close(ctx context.Context) error {

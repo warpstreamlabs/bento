@@ -1,0 +1,108 @@
+package io
+
+import (
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/warpstreamlabs/bento/internal/filepath/ifs"
+	"github.com/warpstreamlabs/bento/public/service"
+)
+
+var errCloseFailed = errors.New("close failed")
+
+// closeFailFS wraps the OS filesystem and returns a file whose Close fails
+// after a successful write. Network filesystems can report a failed write only
+// when the file is closed.
+type closeFailFS struct {
+	ifs.FS
+}
+
+func (f closeFailFS) OpenFile(name string, flag int, perm fs.FileMode) (fs.File, error) {
+	file, err := f.FS.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return closeFailFile{File: file}, nil
+}
+
+type closeFailFile struct {
+	fs.File
+}
+
+func (f closeFailFile) Write(p []byte) (int, error) {
+	w, ok := f.File.(io.Writer)
+	if !ok {
+		return 0, errors.New("file is not writable")
+	}
+	return w.Write(p)
+}
+
+func (f closeFailFile) Close() error {
+	err := f.File.Close()
+	return errors.Join(err, errCloseFailed)
+}
+
+func TestFileWriterAllBytesReturnsCloseError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.bin")
+	interp, err := service.NewInterpolatedString(path)
+	require.NoError(t, err)
+
+	writer, err := newFileWriter(interp, "all-bytes", service.MockResources())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = writer.Close(t.Context())
+	})
+	writer.fs = closeFailFS{FS: ifs.OS()}
+
+	err = writer.Write(t.Context(), service.NewMessage([]byte("payload")))
+	require.ErrorIs(t, err, errCloseFailed)
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "payload", string(got))
+}
+
+func TestFileWriterAllBytesWritesMessage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.bin")
+	interp, err := service.NewInterpolatedString(path)
+	require.NoError(t, err)
+
+	writer, err := newFileWriter(interp, "all-bytes", service.MockResources())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, writer.Close(t.Context()))
+	})
+
+	require.NoError(t, writer.Write(t.Context(), service.NewMessage([]byte("payload"))))
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "payload", string(got))
+}
+
+func TestFileWriterLinesKeepsHandleAcrossWrites(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.txt")
+	interp, err := service.NewInterpolatedString(path)
+	require.NoError(t, err)
+
+	writer, err := newFileWriter(interp, "lines", service.MockResources())
+	require.NoError(t, err)
+	writer.fs = closeFailFS{FS: ifs.OS()}
+
+	require.NoError(t, writer.Write(t.Context(), service.NewMessage([]byte("first"))))
+	require.NoError(t, writer.Write(t.Context(), service.NewMessage([]byte("second"))))
+	require.ErrorIs(t, writer.Close(t.Context()), errCloseFailed)
+
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "first\nsecond\n", string(got))
+}
