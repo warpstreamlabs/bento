@@ -1,12 +1,15 @@
 package io
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -51,22 +54,43 @@ func (f closeFailFile) Close() error {
 func TestFileWriterAllBytesReturnsCloseError(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "out.bin")
-	interp, err := service.NewInterpolatedString(path)
+
+	env := service.NewEnvironment()
+	env.UseFS(service.NewFS(closeFailFS{FS: ifs.OS()}))
+	sb := env.NewStreamBuilder()
+	require.NoError(t, sb.AddOutputYAML(fmt.Sprintf(`
+file:
+  path: %q
+  codec: all-bytes
+`, path)))
+	produce, err := sb.AddProducerFunc()
+	require.NoError(t, err)
+	strm, err := sb.Build()
 	require.NoError(t, err)
 
-	writer, err := newFileWriter(interp, "all-bytes", service.MockResources())
-	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
 	t.Cleanup(func() {
-		_ = writer.Close(t.Context())
+		_ = strm.StopWithin(5 * time.Second)
 	})
-	writer.fs = closeFailFS{FS: ifs.OS()}
 
-	err = writer.Write(t.Context(), service.NewMessage([]byte("payload")))
-	require.ErrorIs(t, err, errCloseFailed)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = strm.Run(ctx)
+	}()
+
+	require.ErrorIs(t, produce(ctx, service.NewMessage([]byte("payload"))), errCloseFailed)
 
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "payload", string(got))
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream did not stop")
+	}
 }
 
 func TestFileWriterAllBytesWritesMessage(t *testing.T) {
@@ -96,11 +120,14 @@ func TestFileWriterLinesKeepsHandleAcrossWrites(t *testing.T) {
 
 	writer, err := newFileWriter(interp, "lines", service.MockResources())
 	require.NoError(t, err)
-	writer.fs = closeFailFS{FS: ifs.OS()}
+	t.Cleanup(func() {
+		require.NoError(t, writer.Close(t.Context()))
+	})
 
 	require.NoError(t, writer.Write(t.Context(), service.NewMessage([]byte("first"))))
+	require.NotNil(t, writer.handle)
 	require.NoError(t, writer.Write(t.Context(), service.NewMessage([]byte("second"))))
-	require.ErrorIs(t, writer.Close(t.Context()), errCloseFailed)
+	require.NotNil(t, writer.handle)
 
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
