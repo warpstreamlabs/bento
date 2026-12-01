@@ -482,12 +482,19 @@ func (k *kafkaWriter) WriteBatch(ctx context.Context, msg service.MessageBatch) 
 	userDefinedHeaders := k.buildUserDefinedHeaders(k.staticHeaders)
 	msgs := []*sarama.ProducerMessage{}
 
+	keyExec := msg.InterpolationExecutor(k.key)
+	topicExec := msg.InterpolationExecutor(k.topic)
+	var partitionExec *service.MessageBatchInterpolationExecutor
+	if k.partition != nil {
+		partitionExec = msg.InterpolationExecutor(k.partition)
+	}
+
 	for i := range msg {
-		key, err := msg.TryInterpolatedBytes(i, k.key)
+		key, err := keyExec.TryBytes(i)
 		if err != nil {
 			return fmt.Errorf("key interpolation error: %w", err)
 		}
-		topic, err := msg.TryInterpolatedString(i, k.topic)
+		topic, err := topicExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("topic interpolation error: %w", err)
 		}
@@ -516,7 +523,7 @@ func (k *kafkaWriter) WriteBatch(ctx context.Context, msg service.MessageBatch) 
 		// field when not using a manual partitioner, we should only set it when
 		// we explicitly want that.
 		if k.partition != nil {
-			partitionString, err := msg.TryInterpolatedString(i, k.partition)
+			partitionString, err := partitionExec.TryString(i)
 			if err != nil {
 				return fmt.Errorf("partition interpolation error: %w", err)
 			}
