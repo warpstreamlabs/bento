@@ -311,6 +311,12 @@ func (s *s3StreamOutput) WriteBatch(ctx context.Context, batch service.MessageBa
 	}
 	partitionMap := make(map[string]*partitionGroup)
 
+	partitionExecs := make([]*service.MessageBatchInterpolationExecutor, len(s.conf.PartitionBy))
+	for j, partExpr := range s.conf.PartitionBy {
+		partitionExecs[j] = batch.InterpolationExecutor(partExpr)
+	}
+	pathExec := batch.InterpolationExecutor(s.conf.Path)
+
 	for i, msg := range batch {
 		var partitionKey string
 		var fullPath string
@@ -319,8 +325,8 @@ func (s *s3StreamOutput) WriteBatch(ctx context.Context, batch service.MessageBa
 		if len(s.conf.PartitionBy) > 0 {
 			// Use partition_by to determine routing key
 			partitionParts := make([]string, len(s.conf.PartitionBy))
-			for j, partExpr := range s.conf.PartitionBy {
-				partitionParts[j], err = batch.TryInterpolatedString(i, partExpr)
+			for j, partExec := range partitionExecs {
+				partitionParts[j], err = partExec.TryString(i)
 				if err != nil {
 					return fmt.Errorf("failed to evaluate partition_by[%d]: %w", j, err)
 				}
@@ -333,14 +339,14 @@ func (s *s3StreamOutput) WriteBatch(ctx context.Context, batch service.MessageBa
 				fullPath = pg.path
 			} else {
 				// Evaluate full path only once for this partition
-				fullPath, err = batch.TryInterpolatedString(i, s.conf.Path)
+				fullPath, err = pathExec.TryString(i)
 				if err != nil {
 					return fmt.Errorf("failed to interpolate path: %w", err)
 				}
 			}
 		} else {
 			// Backwards compatibility: evaluate path per message
-			fullPath, err = batch.TryInterpolatedString(i, s.conf.Path)
+			fullPath, err = pathExec.TryString(i)
 			if err != nil {
 				return fmt.Errorf("failed to interpolate path: %w", err)
 			}

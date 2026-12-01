@@ -1,8 +1,17 @@
 package aws
 
 import (
+	"context"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -370,4 +379,116 @@ path: 'logs/${! meta("filename") }.log'
 
 	// Each message should create its own partition
 	assert.NotEqual(t, path0, path1, "Paths should be different without partition_by")
+}
+
+// The output holds a concrete S3 client, so WriteBatch is exercised against an
+// in-process S3 endpoint that records each finished object by key.
+func TestS3StreamOutputWriteBatchRoutesPerMessage(t *testing.T) {
+	var mut sync.Mutex
+	objects := map[string]string{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		q := r.URL.Query()
+
+		mut.Lock()
+		defer mut.Unlock()
+
+		switch {
+		case r.Method == http.MethodPost && q.Has("uploads"):
+			_, _ = w.Write([]byte(`<InitiateMultipartUploadResult><UploadId>upload-id</UploadId></InitiateMultipartUploadResult>`))
+		case r.Method == http.MethodPut:
+			objects[r.URL.Path] = string(body)
+			w.Header().Set("ETag", `"etag"`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	newOutput := func(t *testing.T, confYAML string) *s3StreamOutput {
+		t.Helper()
+
+		parsedConf, err := s3StreamOutputSpec().ParseYAML(confYAML, nil)
+		require.NoError(t, err)
+		conf, err := s3StreamConfigFromParsed(parsedConf)
+		require.NoError(t, err)
+
+		out, err := newS3StreamOutput(conf, service.MockResources())
+		require.NoError(t, err)
+		out.s3Client = s3.New(s3.Options{
+			Region:                     "us-east-1",
+			BaseEndpoint:               aws.String(srv.URL),
+			UsePathStyle:               true,
+			Credentials:                credentials.NewStaticCredentialsProvider("x", "x", "x"),
+			RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
+		})
+		return out
+	}
+
+	newMsg := func(body, date, svc string) *service.Message {
+		m := service.NewMessage([]byte(body))
+		m.MetaSetMut("date", date)
+		m.MetaSetMut("svc", svc)
+		return m
+	}
+
+	writeAndCollect := func(t *testing.T, out *s3StreamOutput, batch service.MessageBatch) map[string]string {
+		t.Helper()
+		mut.Lock()
+		clear(objects)
+		mut.Unlock()
+
+		require.NoError(t, out.WriteBatch(context.Background(), batch))
+		require.NoError(t, out.Close(context.Background()))
+
+		mut.Lock()
+		defer mut.Unlock()
+		res := map[string]string{}
+		maps.Copy(res, objects)
+		return res
+	}
+
+	t.Run("partition_by groups interleaved messages under their own path in input order", func(t *testing.T) {
+		out := newOutput(t, `
+bucket: test-bucket
+path: 'logs/${! meta("date") }/${! meta("svc") }.log'
+partition_by:
+  - '${! meta("date") }'
+  - '${! meta("svc") }'
+`)
+
+		got := writeAndCollect(t, out, service.MessageBatch{
+			newMsg("a1", "d1", "api"),
+			newMsg("b1", "d1", "web"),
+			newMsg("a2", "d1", "api"),
+			newMsg("c1", "d2", "api"),
+			newMsg("b2", "d1", "web"),
+			newMsg("a3", "d1", "api"),
+		})
+
+		assert.Equal(t, map[string]string{
+			"/test-bucket/logs/d1/api.log": "a1a2a3",
+			"/test-bucket/logs/d1/web.log": "b1b2",
+			"/test-bucket/logs/d2/api.log": "c1",
+		}, got)
+	})
+
+	t.Run("without partition_by each message goes to its own resolved path", func(t *testing.T) {
+		out := newOutput(t, `
+bucket: test-bucket
+path: 'logs/${! meta("svc") }.log'
+`)
+
+		got := writeAndCollect(t, out, service.MessageBatch{
+			newMsg("a1", "d1", "api"),
+			newMsg("b1", "d1", "web"),
+			newMsg("a2", "d1", "api"),
+			newMsg("c1", "d1", "db"),
+		})
+
+		assert.Equal(t, map[string]string{
+			"/test-bucket/logs/api.log": "a1a2",
+			"/test-bucket/logs/web.log": "b1",
+			"/test-bucket/logs/db.log":  "c1",
+		}, got)
+	})
 }
