@@ -205,8 +205,9 @@ func newSchemaRegistryEncoder(
 
 func (s *schemaRegistryEncoder) ProcessBatch(ctx context.Context, batch service.MessageBatch) ([]service.MessageBatch, error) {
 	batch = batch.Copy()
+	subjectExecutor := batch.InterpolationExecutor(s.subject)
 	for i, msg := range batch {
-		subject, err := batch.TryInterpolatedString(i, s.subject)
+		subject, err := subjectExecutor.TryString(i)
 		if err != nil {
 			s.logger.Errorf("Subject interpolation error: %v", err)
 			msg.SetError(fmt.Errorf("subject interpolation error: %w", err))
