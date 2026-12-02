@@ -435,12 +435,21 @@ func (h *httpServerOutput) getHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		writer.Close()
-		w.Header().Add("Content-Type", writer.FormDataContentType())
-		_, _ = w.Write(body.Bytes())
+		if err == nil {
+			err = writer.Close()
+		}
+		if err == nil {
+			w.Header().Add("Content-Type", writer.FormDataContentType())
+			_, err = w.Write(body.Bytes())
+		}
 	} else {
 		w.Header().Add("Content-Type", "application/octet-stream")
-		_, _ = w.Write(ts.Payload.Get(0).AsBytes())
+		_, err = w.Write(ts.Payload.Get(0).AsBytes())
+	}
+
+	if err != nil {
+		_ = ts.Ack(ctx, err)
+		return
 	}
 
 	h.mGetBatchSent.Incr(1)

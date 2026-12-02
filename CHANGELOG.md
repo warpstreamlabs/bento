@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+ - `http_server` output now negatively acknowledges the message when writing a GET response fails, passing the write error to the acknowledgement callback.
  - `opensearch` output now cancels in-flight bulk requests triggered mid-batch when the batch context is cancelled @pcbeingused333
  - `open_telemetry_collector` and `jaeger` tracers now follow an incoming parent span's sampling decision, applying the configured ratio only to root spans @piratecarrot
  - The `hdfs` output now returns the error from closing the file, which is when HDFS confirms the written data, instead of silently dropping it
