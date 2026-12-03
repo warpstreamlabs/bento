@@ -3,11 +3,57 @@ Changelog
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## Unreleased - TBD
 
 ### Added
 
 - New `credentials` field for all Azure components (`azure_blob_storage`, `azure_queue_storage`, `azure_table_storage`, `azure_service_bus_queue` and `azure_cosmosdb`) enabling explicit Microsoft Entra ID authentication via service principal (secret or certificate), workload identity or managed identity, falling back to the `DefaultAzureCredential` chain. Connection strings, account keys and SAS tokens remain supported but are now discouraged. @istairbn
+
+### Changed
+
+ - upgrade `opensearch-go` from `v4.5.0` to `v5.2.1` @pcbeingused333
+
+### Fixed
+
+ - `opensearch` output now cancels in-flight bulk requests triggered mid-batch when the batch context is cancelled @pcbeingused333
+ - `open_telemetry_collector` and `jaeger` tracers now follow an incoming parent span's sampling decision, applying the configured ratio only to root spans @piratecarrot
+ - The `hdfs` output now returns the error from closing the file, which is when HDFS confirms the written data, instead of silently dropping it
+ - `kafka_franz` output `partitioner` option `crc32_hash`, which partitions by a CRC32 hash of the key modulo the topic's partition @clayton-midnite
+ - `mqtt` input no longer leaves a connection open each time it reconnects after a failed subscription, such as one with an invalid topic filter (`a/#/b`) or a `qos` above 2 @triswell
+ - `fallback` output no longer panics with `send on closed channel` when an output fails a batch while the stream is shutting down @weird-oecophylla
+ - `schema_registry_encode` no longer copies the whole batch for every message when resolving the subject @weichong-allium
+
+## 1.23.0 - 2026-11-16
+
+### Added
+
+ - WASM-based plugin system for Bento @gregfurman
+ - `tls` field added to `socket` output enabling TLS connections when `network` is `tcp` @weird-oecophylla
+ - `elasticsearch_v2` output fields `retry_on_conflict` (let Elasticsearch retry `update`/`upsert` actions on version conflicts) and `num_workers` (number of BulkIndexer workers per batch; `0` keeps the library default) @JoranDox
+ - `aws_bedrock_chat` processor enables sending messages to LLMs via the model-agnostic `Converse` API @zcmack
+ - `logger.file` fields `rotate_max_size_mb`, `rotate_max_backups` & `rotate_compress`, which were previously fixed at 10 MB, one backup & gzip @piratecarrot
+ - CLI flag `--remote-config` enables fetching Bento stream config from HTTP servers on start @Omar1H1 & @jem-davies
+
+### Changed
+
+ - Shutdown timeouts that may cause duplicate delivery are now logged at `WARN` instead of `INFO` @piratecarrot
+ - The Hugging Face processors use hugot v0.8.3, which replaces the ONNX Runtime backend, and `enable_download` now creates the `path` directory when it is missing @slachiewicz
+ - `gcp_pubsub` components migrated to v2 - deprecates `sync` field as a no-op @jem-davies
+
+### Fixed
+
+ - `sftp` output now drops its client after a lost connection, so the next `Connect` re-establishes it instead of reusing the dead client and never delivering messages again @pcbeingused333
+ - `elasticsearch_v2` output no longer acks a batch whose whole `_bulk` request failed (unreachable cluster, non-2xx response): `github.com/elastic/go-elasticsearch/v9` is bumped to v9.3.6, which reports such failures per document, so they reach `fallback`/nacks like any other write error @jaasco
+ - `service.AutoRetryNacks` and `service.AutoRetryNacksBatched` no longer drop a pending retry when a read is cancelled during backoff @ReguiguiMohamed
+ - `elasticsearch_v2` output now aborts the in-flight `_bulk` request when the write context is cancelled, instead of leaving it running in the background until `timeout` @pcbeingused333
+ - `aws_kinesis_firehose` output includes a check to ensure request payload size is <4MiB @alecmerdler
+ - `nsq` input no longer keeps consumed messages in memory until shutdown which was causing unbounded memory usage @mwchatten
+ - `http` processor now sends its requests with the processing context, so a forced stop of the stream ends their rate limit waits instead of leaving them to retry forever @weird-oecophylla
+
+## 1.22.0 - 2026-10-09
+
+### Added
+
 - `prefix` field added to `aws_s3` and `gcp_cloud_storage` caches enabling multiple caches to share a bucket, scoping all operations including key listings @ecordell
 - `aws_sqs` input field `visibility_timeout`, previously hardcoded to 30s, which follows the queue's own timeout when set to `0` @ReguiguiMohamed
 - `parse_bytes` bloblang method for parsing humanised byte sizes (such as `10MB` or `20MiB`) into an integer number of bytes @SJ1397
@@ -15,10 +61,19 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- `aws_sqs` input looked for the queue's `VisibilityTimeout` on each message, which `ReceiveMessage` never returns, so in-flight messages could not be refreshed with anything but 30s @ReguiguiMohamed
-- Inputs that automatically retry nacked messages could stay blocked on shutdown when a read was cancelled during the retry backoff @ReguiguiMohamed
-- `gcp_bigquery_write_api` output's `batching.byte_size` lint rule triggered at 1 MB while claiming a 10 MB limit, incorrectly flagging valid batch configurations well under BigQuery's actual `AppendRows` request size limit @SJ1397
-- `azure_queue_storage` input deleted messages on nack, losing them; nacked messages are now left on the queue and redelivered once their visibility timeout expires @istairbn
+ - YAML merge keys `<<: *ref_field` are now resolved when running streams, aligning behaviour with the `lint` subcommand @youdie006
+ - `mongodb` cache operator `exists` correctly handling `mongo.ErrNoDocuments` & non-bytes return type @gregfurman
+ - `gcp_bigquery_write_api` output's `batching.byte_size` lint rule triggered at 1 MB while claiming a 10 MB limit, incorrectly flagging valid batch configurations well under BigQuery's actual `AppendRows` request size limit @SJ1397
+ - `aws_kinesis` input stop duplicate EFO shard consumers accumulating under backpressure @matus-tomlein
+ - `fsevent` reconnect on watcher error instead of stalling @henrikschristensen
+ - `azure_queue_storage` input deleted messages on nack, losing them; nacked messages are now left on the queue and redelivered once their visibility timeout expires @istairbn
+ - `kafka_franz` sends sasl extensions when oauth2 is enabled @bgajdzis-pentaleap
+ - Inputs that automatically retry nacked messages could stay blocked on shutdown when a read was cancelled during the retry backoff @ReguiguiMohamed
+ - `aws_sqs` input looked for the queue's `VisibilityTimeout` on each message, which `ReceiveMessage` never returns, so in-flight messages could not be refreshed with anything but 30s @ReguiguiMohamed
+
+### Changed
+
+ - `nats_kv` output & cache migrated to new jetstream package & connection retry logic (increased frequency of retries & indefinite number of retries) @henrikschristensen
 
 ## 1.21.2 - 2026-09-11 
 
@@ -28,6 +83,10 @@ All notable changes to this project will be documented in this file.
  - migrated MSSQL driver to official microsoft/go-mssqldb @cmelanson
  - upgraded apache/pulsar client to v0.21.0 @slachiewicz
  - upgraded gosnowflake to v2 @jem-davies
+
+### Fixed
+
+- `aws_kinesis` input with `enhanced_fan_out` no longer accumulates duplicate shard consumers when the pipeline applies sustained backpressure, which previously grew memory usage until the process was killed @matus-tomlein
 
 ## 1.21.1 - 2026-08-26
 
