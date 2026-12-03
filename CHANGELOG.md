@@ -54,10 +54,17 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- `prefix` field added to `aws_s3` and `gcp_cloud_storage` caches enabling multiple caches to share a bucket, scoping all operations including key listings @ecordell
-- `aws_sqs` input field `visibility_timeout`, previously hardcoded to 30s, which follows the queue's own timeout when set to `0` @ReguiguiMohamed
-- `parse_bytes` bloblang method for parsing humanised byte sizes (such as `10MB` or `20MiB`) into an integer number of bytes @SJ1397
-- `azure_queue_storage` input field `delete_message`, defaulting to `true`, which can be set to `false` to leave acknowledged messages on the queue @istairbn
+ - `statsd` metric new fields: `send_queue_capacity`, `buf_pool_capacity` & `send_loop_count` @triddell
+ - `credentials` object to GCP components with fields `impersonate_service_account` & `impersonate_delegates` @NguyenThanhDat741862
+ - `kafka_franz` components now include `GSSAPI` (kerberos) in available `sasl.mechanism` options @kmetaxas
+ - `redis_scan` input can now handle hash values with additional Bento config fields: `data_type`, `value_format`, `scan_count`, `hash_scan_count` @maxtheaxe
+ - `mqtt_v5` experimental input & output components enabling Bento to send/receive MQTT 5 messages @ifnesi
+ - `prefix` field added to `aws_s3` and `gcp_cloud_storage` caches enabling multiple caches to share a bucket, scoping all operations including key listings @ecordell
+ - `aws_sqs` input field `visibility_timeout` (default `30s`); set to `0` to use the queue's own timeout @ReguiguiMohamed
+ - `DATE` & `TIMESTAMP_MILLIS` type options added to `parquet_encode` processor @triddell
+ - `parse_bytes` bloblang method for parsing humanised byte sizes (such as `10MB` or `20MiB`) into an integer number of bytes @SJ1397
+ - `prefix_metadata_keys` added to `http_server` input enables prefixing metadata with the source i.e. header_, path_ @kshivam4781
+ - `azure_queue_storage` input field `delete_message`, defaulting to `true`, which can be set to `false` to leave acknowledged messages on the queue @istairbn
 
 ### Fixed
 
