@@ -240,3 +240,50 @@ root."-".S = json("content")
 
 	assert.Equal(t, expected, requests)
 }
+
+func TestDynamoDBPartiqlDynamicQueryPerMessage(t *testing.T) {
+	dynQuery, err := service.NewInterpolatedString(`SELECT * FROM ${! json("table") } WHERE id = ?`)
+	require.NoError(t, err)
+	mapping, err := bloblang.Parse(`root = [ { "S": json("id") } ]`)
+	require.NoError(t, err)
+
+	var statements []types.BatchStatementRequest
+	client := &mockProcDynamoDB{
+		pbatchFn: func(_ context.Context, input *dynamodb.BatchExecuteStatementInput) (*dynamodb.BatchExecuteStatementOutput, error) {
+			statements = input.Statements
+			out := &dynamodb.BatchExecuteStatementOutput{}
+			for _, s := range input.Statements {
+				out.Responses = append(out.Responses, types.BatchStatementResponse{
+					Item: map[string]types.AttributeValue{
+						"stmt": &types.AttributeValueMemberS{Value: *s.Statement},
+					},
+				})
+			}
+			return out, nil
+		},
+	}
+
+	db := newDynamoDBPartiQL(nil, client, "", dynQuery, mapping)
+
+	resBatch, err := db.ProcessBatch(context.Background(), service.MessageBatch{
+		service.NewMessage([]byte(`{"table":"Alpha","id":"a"}`)),
+		service.NewMessage([]byte(`{"table":"Beta","id":"b"}`)),
+		service.NewMessage([]byte(`{"table":"Gamma","id":"c"}`)),
+	})
+	require.NoError(t, err)
+	require.Len(t, resBatch, 1)
+	require.Len(t, resBatch[0], 3)
+
+	for i, exp := range []struct{ table, id string }{
+		{"Alpha", "a"}, {"Beta", "b"}, {"Gamma", "c"},
+	} {
+		expStmt := "SELECT * FROM " + exp.table + " WHERE id = ?"
+
+		require.Equal(t, expStmt, *statements[i].Statement)
+		require.Equal(t, []types.AttributeValue{&types.AttributeValueMemberS{Value: exp.id}}, statements[i].Parameters)
+
+		structured, err := resBatch[0][i].AsStructured()
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"stmt": map[string]any{"S": expStmt}}, structured)
+	}
+}
