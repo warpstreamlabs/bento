@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased - TBD
 
+### Added
+
+- New `credentials` field for all Azure components (`azure_blob_storage`, `azure_queue_storage`, `azure_table_storage`, `azure_service_bus_queue` and `azure_cosmosdb`) enabling explicit Microsoft Entra ID authentication via service principal (secret or certificate), workload identity or managed identity, falling back to the `DefaultAzureCredential` chain. Connection strings, account keys and SAS tokens remain supported but are now discouraged. @istairbn
+
 ### Changed
 
  - upgrade `opensearch-go` from `v4.5.0` to `v5.2.1` @pcbeingused333
