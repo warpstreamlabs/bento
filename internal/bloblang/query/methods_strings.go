@@ -314,6 +314,7 @@ root.encrypted = this.value.encrypt_aes("ctr", $key, $vector).encode("hex")`,
 		}
 		iv := []byte(ivStr)
 
+		var aead cipher.AEAD
 		switch schemeStr {
 		case "ctr":
 			fallthrough
@@ -322,6 +323,10 @@ root.encrypted = this.value.encrypt_aes("ctr", $key, $vector).encode("hex")`,
 		case "cbc":
 			if len(iv) != block.BlockSize() {
 				return nil, errors.New("the key must match the initialisation vector size")
+			}
+		case "gcm":
+			if aead, err = newGCMWithNonce(block, iv); err != nil {
+				return nil, err
 			}
 		}
 
@@ -343,12 +348,8 @@ root.encrypted = this.value.encrypt_aes("ctr", $key, $vector).encode("hex")`,
 			}
 		case "gcm":
 			schemeFn = func(b []byte) (string, error) {
-				ciphertext := make([]byte, 0, len(b))
-				stream, err := cipher.NewGCM(block)
-				if err != nil {
-					return "", fmt.Errorf("creating gcm failed: %w", err)
-				}
-				ciphertext = stream.Seal(ciphertext, iv, b, nil)
+				ciphertext := make([]byte, 0, len(b)+aead.Overhead())
+				ciphertext = aead.Seal(ciphertext, iv, b, nil)
 				return string(ciphertext), nil
 			}
 		case "cbc":
@@ -420,6 +421,7 @@ root.decrypted = this.value.decode("hex").decrypt_aes("ctr", $key, $vector).stri
 			return nil, err
 		}
 		iv := []byte(ivStr)
+		var aead cipher.AEAD
 		switch schemeStr {
 		case "ctr":
 			fallthrough
@@ -428,6 +430,10 @@ root.decrypted = this.value.decode("hex").decrypt_aes("ctr", $key, $vector).stri
 		case "cbc":
 			if len(iv) != block.BlockSize() {
 				return nil, errors.New("the key must match the initialisation vector size")
+			}
+		case "gcm":
+			if aead, err = newGCMWithNonce(block, iv); err != nil {
+				return nil, err
 			}
 		}
 
@@ -449,12 +455,7 @@ root.decrypted = this.value.decode("hex").decrypt_aes("ctr", $key, $vector).stri
 			}
 		case "gcm":
 			schemeFn = func(b []byte) ([]byte, error) {
-				plaintext := make([]byte, 0, len(b))
-				stream, err := cipher.NewGCM(block)
-				if err != nil {
-					return nil, fmt.Errorf("creating gcm failed: %w", err)
-				}
-				plaintext, err = stream.Open(plaintext, iv, b, nil)
+				plaintext, err := aead.Open(make([]byte, 0, len(b)), iv, b, nil)
 				if err != nil {
 					return nil, fmt.Errorf("gcm decrypting failed: %w", err)
 				}
@@ -465,9 +466,12 @@ root.decrypted = this.value.decode("hex").decrypt_aes("ctr", $key, $vector).stri
 				if len(b)%aes.BlockSize != 0 {
 					return nil, errors.New("ciphertext is not a multiple of the block size")
 				}
+				// Decrypt into a fresh buffer as the target bytes may be
+				// shared, e.g. with a variable or the message content.
+				plaintext := make([]byte, len(b))
 				stream := cipher.NewCBCDecrypter(block, iv)
-				stream.CryptBlocks(b, b)
-				return b, nil
+				stream.CryptBlocks(plaintext, b)
+				return plaintext, nil
 			}
 		default:
 			return nil, fmt.Errorf("unrecognized decryption type: %v", schemeStr)
@@ -487,6 +491,19 @@ root.decrypted = this.value.decode("hex").decrypt_aes("ctr", $key, $vector).stri
 		}, nil
 	},
 )
+
+// newGCMWithNonce creates a GCM cipher for the block and checks that the nonce
+// has the size it expects, as Seal and Open panic otherwise.
+func newGCMWithNonce(block cipher.Block, nonce []byte) (cipher.AEAD, error) {
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("creating gcm failed: %w", err)
+	}
+	if len(nonce) != aead.NonceSize() {
+		return nil, fmt.Errorf("the gcm nonce must be %v bytes, got %v", aead.NonceSize(), len(nonce))
+	}
+	return aead, nil
+}
 
 //------------------------------------------------------------------------------
 

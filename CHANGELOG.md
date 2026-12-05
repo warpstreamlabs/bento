@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
  - `mqtt` input no longer leaves a connection open each time it reconnects after a failed subscription, such as one with an invalid topic filter (`a/#/b`) or a `qos` above 2 @triswell
  - `fallback` output no longer panics with `send on closed channel` when an output fails a batch while the stream is shutting down @weird-oecophylla
  - `schema_registry_encode` no longer copies the whole batch for every message when resolving the subject @weichong-allium
+ - Bloblang methods `encrypt_aes` and `decrypt_aes` no longer panic when the `gcm` nonce isn't 12 bytes, and `decrypt_aes` with `cbc` no longer overwrites its input bytes in place @amalsaidov
 
 ## 1.23.0 - 2026-11-16
 
