@@ -3,6 +3,8 @@ package pure_test
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -354,6 +356,55 @@ json_schema:
 				}
 				return nil
 			})
+		})
+	}
+}
+
+func TestJSONSchemaExternalSchemaHTTPS(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"type":"integer"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	// gojsonschema fetches remote schemas with http.Get, which uses
+	// http.DefaultTransport, so trust the test server's certificate there.
+	originalTransport := http.DefaultTransport
+	http.DefaultTransport = srv.Client().Transport
+	t.Cleanup(func() { http.DefaultTransport = originalTransport })
+
+	conf, err := testutil.ProcessorFromYAML(fmt.Sprintf(`
+json_schema:
+  schema_path: %s/schema.json
+`, srv.URL))
+	require.NoError(t, err)
+
+	proc, err := mock.NewManager().NewProcessor(conf)
+	require.NoError(t, err)
+
+	msgs, res := proc.ProcessBatch(context.Background(), message.QuickBatch([][]byte{
+		[]byte(`42`),
+		[]byte(`"not an integer"`),
+	}))
+	require.NoError(t, res)
+	require.Len(t, msgs, 1)
+	require.Len(t, msgs[0], 2)
+
+	assert.NoError(t, msgs[0][0].ErrorGet())
+	assert.EqualError(t, msgs[0][1].ErrorGet(), "(root) invalid type. expected: integer, given: string")
+}
+
+func TestJSONSchemaInvalidSchemaPathScheme(t *testing.T) {
+	for _, path := range []string{"./schema.json", "/tmp/schema.json", "ftp://example.com/schema.json"} {
+		t.Run(path, func(t *testing.T) {
+			conf, err := testutil.ProcessorFromYAML(fmt.Sprintf(`
+json_schema:
+  schema_path: %q
+`, path))
+			require.NoError(t, err)
+
+			_, err = mock.NewManager().NewProcessor(conf)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "must start with file://, http:// or https://")
 		})
 	}
 }

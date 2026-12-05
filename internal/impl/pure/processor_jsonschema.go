@@ -84,7 +84,7 @@ dropped.`).
 				Description("A schema to apply. Use either this or the `schema_path` field.").
 				Optional(),
 			service.NewStringField(jschemaPFieldSchemaPath).
-				Description("The path of a schema document to apply. Use either this or the `schema` field.").
+				Description("The path of a schema document to apply, as a `file://`, `http://` or `https://` URL. Use either this or the `schema` field.").
 				Optional(),
 		)
 }
@@ -118,8 +118,8 @@ func newJSONSchema(schemaStr, schemaPath string, mgr bundle.NewManagement) (proc
 
 	// load JSONSchema definition
 	if schemaPath := schemaPath; schemaPath != "" {
-		if !strings.HasPrefix(schemaPath, "file://") && !strings.HasPrefix(schemaPath, "http://") {
-			return nil, errors.New("invalid schema_path provided, must start with file:// or http://")
+		if !strings.HasPrefix(schemaPath, "file://") && !strings.HasPrefix(schemaPath, "http://") && !strings.HasPrefix(schemaPath, "https://") {
+			return nil, errors.New("invalid schema_path provided, must start with file://, http:// or https://")
 		}
 
 		schema, err = jsonschema.NewSchema(jsonschema.NewReferenceLoaderFileSystem(schemaPath, ifs.ToHTTP(mgr.FS())))
