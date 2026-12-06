@@ -2767,3 +2767,32 @@ func TestSliceHelperFunctions(t *testing.T) {
 		assert.Equal(t, []any{"b", "c"}, result)
 	})
 }
+
+func TestSliceOutOfRangeBoundsNoPanic(t *testing.T) {
+	i64 := func(v int64) *int64 { return &v }
+	arr := []any{1, 2, 3}
+
+	tests := []struct {
+		name             string
+		start, end, step *int64
+		want             []any
+	}{
+		{"negative start past end, positive step", i64(-1), i64(1), nil, []any{}},
+		{"both bounds before start", i64(-10), i64(-5), nil, []any{}},
+		{"end clamps below zero", i64(-5), i64(-4), i64(1), []any{}},
+		{"start beyond length, negative step", i64(10), nil, i64(-1), []any{3, 2, 1}},
+		{"start beyond length with end, negative step", i64(5), i64(0), i64(-1), []any{3, 2}},
+		{"start before beginning, negative step", i64(-10), nil, i64(-1), []any{}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := sliceArray(arr, test.start, test.end, test.step)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, got)
+		})
+	}
+
+	s, err := sliceString("abc", i64(10), nil, i64(-1))
+	require.NoError(t, err)
+	assert.Equal(t, "cba", s)
+}
