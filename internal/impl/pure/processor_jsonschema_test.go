@@ -393,18 +393,27 @@ json_schema:
 	assert.EqualError(t, msgs[0][1].ErrorGet(), "(root) invalid type. expected: integer, given: string")
 }
 
-func TestJSONSchemaInvalidSchemaPathScheme(t *testing.T) {
-	for _, path := range []string{"./schema.json", "/tmp/schema.json", "ftp://example.com/schema.json"} {
-		t.Run(path, func(t *testing.T) {
+func TestJSONSchemaSchemaPathInvalidReference(t *testing.T) {
+	tests := []struct {
+		path    string
+		wantErr string
+	}{
+		{path: "./schema.json", wantErr: "must be canonical"},
+		{path: "/tmp/schema.json", wantErr: "must be canonical"},
+		{path: "ftp://example.com/schema.json", wantErr: `unsupported protocol scheme "ftp"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
 			conf, err := testutil.ProcessorFromYAML(fmt.Sprintf(`
 json_schema:
   schema_path: %q
-`, path))
+`, tt.path))
 			require.NoError(t, err)
 
 			_, err = mock.NewManager().NewProcessor(conf)
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "must start with file://, http:// or https://")
+			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
 }

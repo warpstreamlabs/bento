@@ -118,10 +118,6 @@ func newJSONSchema(schemaStr, schemaPath string, mgr bundle.NewManagement) (proc
 
 	// load JSONSchema definition
 	if schemaPath := schemaPath; schemaPath != "" {
-		if !strings.HasPrefix(schemaPath, "file://") && !strings.HasPrefix(schemaPath, "http://") && !strings.HasPrefix(schemaPath, "https://") {
-			return nil, errors.New("invalid schema_path provided, must start with file://, http:// or https://")
-		}
-
 		schema, err = jsonschema.NewSchema(jsonschema.NewReferenceLoaderFileSystem(schemaPath, ifs.ToHTTP(mgr.FS())))
 		if err != nil {
 			return nil, fmt.Errorf("failed to load JSON schema definition: %v", err)
