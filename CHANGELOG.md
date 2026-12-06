@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased - TBD
 
+### Added
+
+ - `gcp_bigquery` output field `job_project`, to create load jobs in a different project from the one holding the dataset, for example to use another project's slot reservation @Shareed2k
+
 ### Changed
 
  - upgrade `opensearch-go` from `v4.5.0` to `v5.2.1` @pcbeingused333

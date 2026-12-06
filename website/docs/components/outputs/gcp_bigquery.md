@@ -56,6 +56,7 @@ output:
   label: ""
   gcp_bigquery:
     project: ""
+    job_project: ""
     dataset: "" # No default (required)
     table: "" # No default (required)
     endpoint: ""
@@ -135,6 +136,14 @@ This output benefits from sending messages as a batch for improved performance. 
 ### `project`
 
 The project ID of the dataset to insert data to. If not set, it will be inferred from the credentials or read from the GOOGLE_CLOUD_PROJECT environment variable.
+
+
+Type: `string`  
+Default: `""`  
+
+### `job_project`
+
+The project ID in which load jobs are created and billed, allowing the jobs to run under a different project's slot reservation than the one holding the dataset. If not set, jobs are created in `project`. When set, `project` must also be set.
 
 
 Type: `string`  
