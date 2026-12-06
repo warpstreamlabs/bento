@@ -1871,6 +1871,27 @@ func TestMethods(t *testing.T) {
 			),
 			output: `6bc1bee22e409f96e93d7e117393172a`,
 		},
+		"check aes-cbc decryption does not modify target": {
+			input: methods(
+				function(`content`),
+				method(
+					"decrypt_aes", "cbc",
+					methods(
+						literalFn("2b7e151628aed2a6abf7158809cf4f3c"),
+						method("decode", "hex"),
+					),
+					methods(
+						literalFn("000102030405060708090a0b0c0d0e0f"),
+						method("decode", "hex"),
+					),
+				),
+				method("encode", "hex"),
+			),
+			messages: []easyMsg{
+				{content: "\x76\x49\xab\xac\x81\x19\xb2\x46\xce\xe9\x8e\x9b\x12\xe9\x19\x7d"},
+			},
+			output: `6bc1bee22e409f96e93d7e117393172a`,
+		},
 		"check aes-cbc decryption error": {
 			input: methods(
 				literalFn("7649abac81"),
@@ -2795,4 +2816,14 @@ func TestSliceOutOfRangeBoundsNoPanic(t *testing.T) {
 	s, err := sliceString("abc", i64(10), nil, i64(-1))
 	require.NoError(t, err)
 	assert.Equal(t, "cba", s)
+}
+
+func TestAESGCMInvalidNonceSize(t *testing.T) {
+	key := "0123456789abcdef"
+	for _, name := range []string{"encrypt_aes", "decrypt_aes"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := InitMethodHelper(name, NewLiteralFunction("", "hello world"), "gcm", key, "short")
+			require.EqualError(t, err, "the gcm nonce must be 12 bytes, got 5")
+		})
+	}
 }
