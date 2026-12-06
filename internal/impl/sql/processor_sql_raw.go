@@ -258,6 +258,10 @@ func (s *sqlRawProcessor) ProcessBatch(ctx context.Context, batch service.Messag
 	}
 
 	batch = batch.Copy()
+	var queryDynExec *service.MessageBatchInterpolationExecutor
+	if s.queryDyn != nil {
+		queryDynExec = batch.InterpolationExecutor(s.queryDyn)
+	}
 	for i, msg := range batch {
 		var args []any
 		if s.argsMapping != nil {
@@ -286,7 +290,7 @@ func (s *sqlRawProcessor) ProcessBatch(ctx context.Context, batch service.Messag
 		queryStr := s.queryStatic
 		if s.queryDyn != nil {
 			var err error
-			if queryStr, err = batch.TryInterpolatedString(i, s.queryDyn); err != nil {
+			if queryStr, err = queryDynExec.TryString(i); err != nil {
 				s.logger.Errorf("Query interoplation error: %v", err)
 				msg.SetError(fmt.Errorf("query interpolation error: %w", err))
 				continue

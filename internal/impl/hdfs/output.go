@@ -108,12 +108,15 @@ func (h *hdfsWriter) WriteBatch(ctx context.Context, batch service.MessageBatch)
 		return service.ErrNotConnected
 	}
 
+	pathExec := batch.InterpolationExecutor(h.path)
+	directoryExec := batch.InterpolationExecutor(h.directory)
+
 	return batch.WalkWithBatchedErrors(func(i int, m *service.Message) error {
-		path, err := batch.TryInterpolatedString(i, h.path)
+		path, err := pathExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("path interpolation error: %w", err)
 		}
-		directory, err := batch.TryInterpolatedString(i, h.directory)
+		directory, err := directoryExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("directory interpolation error: %w", err)
 		}
