@@ -137,7 +137,9 @@ func (w *fileWriter) Write(ctx context.Context, msg *service.Message) error {
 		return w.writeTo(w.handle, msg)
 	}
 	if w.handle != nil {
-		if err := w.handle.Close(); err != nil {
+		err := w.handle.Close()
+		w.handle = nil
+		if err != nil {
 			return err
 		}
 	}
