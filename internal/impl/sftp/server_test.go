@@ -1,17 +1,20 @@
 package sftp
 
 import (
+	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"net"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
+
+	"github.com/warpstreamlabs/bento/public/service"
 )
 
 // testSFTPServer is an in-process SSH server that serves SFTP from a
@@ -29,16 +32,13 @@ type testSFTPServer struct {
 func startTestSFTPServer(t *testing.T) *testSFTPServer {
 	t.Helper()
 
-	_, key, err := ed25519.GenerateKey(rand.Reader)
+	_, key, err := ed25519.GenerateKey(nil)
 	require.NoError(t, err)
 	signer, err := ssh.NewSignerFromKey(key)
 	require.NoError(t, err)
 
-	conf := &ssh.ServerConfig{
-		PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) {
-			return nil, nil
-		},
-	}
+	// Clients log in without credentials, so tests configure none.
+	conf := &ssh.ServerConfig{NoClientAuth: true}
 	conf.AddHostKey(signer)
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -96,7 +96,14 @@ func (s *testSFTPServer) serve(conn net.Conn, conf *ssh.ServerConfig) {
 		}
 		go func() {
 			for req := range chReqs {
-				ok := req.Type == "subsystem" && len(req.Payload) > 4 && string(req.Payload[4:]) == "sftp"
+				// An SFTP client starts SFTP by requesting the "sftp"
+				// subsystem on the session (RFC 4254 section 6.5), whose
+				// payload is the subsystem name. Refuse anything else, such
+				// as a shell or exec request.
+				var subsystem struct{ Name string }
+				ok := req.Type == "subsystem" &&
+					ssh.Unmarshal(req.Payload, &subsystem) == nil &&
+					subsystem.Name == "sftp"
 				_ = req.Reply(ok, nil)
 				if ok {
 					go func() {
@@ -140,8 +147,49 @@ func (s *testSFTPServer) readFile(t *testing.T, path string) string {
 	return string(b)
 }
 
+// writeFile writes a file to the server. Its modification time is set a
+// minute back, so that the watcher's default minimum_age doesn't hold it back.
 func (s *testSFTPServer) writeFile(t *testing.T, path, data string) {
 	t.Helper()
 
-	require.NoError(t, os.WriteFile(filepath.Join(s.dir, path), []byte(data), 0o644))
+	path = filepath.Join(s.dir, path)
+	require.NoError(t, os.WriteFile(path, []byte(data), 0o644))
+	modTime := time.Now().Add(-time.Minute)
+	require.NoError(t, os.Chtimes(path, modTime, modTime))
+}
+
+// runStream builds the stream and runs it until it ends or the test ends. The
+// returned channel receives the error Run returns.
+func runStream(t *testing.T, sb *service.StreamBuilder) (*service.Stream, <-chan error) {
+	t.Helper()
+
+	stream, err := sb.Build()
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	stopped := make(chan struct{})
+	go func() {
+		done <- stream.Run(context.Background())
+		close(stopped)
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-stopped:
+		default:
+			_ = stream.StopWithin(5 * time.Second)
+		}
+	})
+	return stream, done
+}
+
+// waitForStream waits for a stream started with runStream to end by itself.
+func waitForStream(t *testing.T, done <-chan error) {
+	t.Helper()
+
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("stream did not end")
+	}
 }
