@@ -11,8 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
-	"github.com/opensearch-project/opensearch-go/v4/opensearchutil"
+	"github.com/opensearch-project/opensearch-go/v5"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchutil"
 
 	"github.com/warpstreamlabs/bento/internal/impl/aws/config"
 	"github.com/warpstreamlabs/bento/public/service"
@@ -69,7 +70,14 @@ type esoConfig struct {
 }
 
 func esoConfigFromParsed(pConf *service.ParsedConfig) (conf esoConfig, err error) {
-	conf.clientOpts = opensearchapi.Config{}
+	conf.clientOpts = opensearchapi.Config{
+		Client: opensearch.Config{
+			// TODO(gregfurman): Disable routing requests to each node's publish_address
+			// to preserve opensearch-go v4 behaviour. However, these params should be configurable.
+			DiscoverNodesOnStart:  new(false),
+			DiscoverNodesInterval: -1,
+		},
+	}
 
 	var tmpURLs []string
 	if tmpURLs, err = pConf.FieldStringList(esoFieldURLs); err != nil {
@@ -285,9 +293,14 @@ func (e *Output) WriteBatch(ctx context.Context, msg service.MessageBatch) error
 		requests[i] = pbi
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	start := time.Now()
 	b, _ := opensearchutil.NewBulkIndexer(opensearchutil.BulkIndexerConfig{
-		Client: e.client,
+		Client:  e.client,
+		Context: ctx,
 	})
 
 	var bErrMut sync.Mutex
@@ -387,26 +400,25 @@ func (e *Output) buildBulkableRequest(p *pendingBulkIndex, onError func(err erro
 		return nil, fmt.Errorf("opensearch action '%s' is not allowed", p.Action)
 	}
 
-	r.OnFailure = func(
+	r.OnError = func(
 		ctx context.Context,
 		bii opensearchutil.BulkIndexerItem,
-		biri opensearchapi.BulkRespItem,
-		err error,
+		bErr *opensearchutil.BulkError,
 	) {
-		if err != nil {
+		if err := bErr.Err; err != nil {
 			onError(err)
 			return
 		}
 
-		errType := fmt.Sprintf("status %v", biri.Status)
+		errType := fmt.Sprintf("status %v", bErr.Status)
 		errReason := "unknown error"
 
-		if biri.Error != nil {
-			if biri.Error.Type != "" {
-				errType = biri.Error.Type
+		if biri := bErr.Resp.Error; biri != nil {
+			if biri.Type != "" {
+				errType = biri.Type
 			}
-			if biri.Error.Reason != "" {
-				errReason = biri.Error.Reason
+			if res := biri.Reason; res != nil && *res != "" {
+				errReason = *res
 			}
 		}
 

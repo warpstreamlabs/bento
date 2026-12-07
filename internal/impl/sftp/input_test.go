@@ -1,0 +1,245 @@
+package sftp
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	pkgsftp "github.com/pkg/sftp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/warpstreamlabs/bento/public/service"
+)
+
+// runInputStream runs a stream that reads the *.txt files on srv with the sftp
+// input and passes each message to consume. With static paths the stream ends
+// once every file is read; with the watcher it runs until the test ends.
+func runInputStream(t *testing.T, srv *testSFTPServer, watcher bool, scanner string, consume service.MessageHandlerFunc) <-chan error {
+	t.Helper()
+
+	conf := fmt.Sprintf(`
+sftp:
+  address: %s
+  paths: [ "*.txt" ]
+`, srv.address)
+	if scanner != "" {
+		conf += fmt.Sprintf(`
+  scanner:
+    %s: {}
+`, scanner)
+	}
+	if watcher {
+		conf += `
+  watcher:
+    enabled: true
+    cache: files
+`
+	}
+
+	sb := service.NewStreamBuilder()
+	require.NoError(t, sb.AddInputYAML(conf))
+	require.NoError(t, sb.AddCacheYAML(`
+label: files
+memory: {}
+`))
+	require.NoError(t, sb.AddConsumerFunc(consume))
+	_, done := runStream(t, sb)
+	return done
+}
+
+// received counts the messages a stream consumes, by content.
+type received struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+func (r *received) add(_ context.Context, m *service.Message) error {
+	b, err := m.AsBytes()
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.counts == nil {
+		r.counts = map[string]int{}
+	}
+	r.counts[string(b)]++
+	return nil
+}
+
+func (r *received) get() map[string]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	counts := make(map[string]int, len(r.counts))
+	for k, v := range r.counts {
+		counts[k] = v
+	}
+	return counts
+}
+
+// After the server dropped the connection, the input kept using the dead
+// client. With static paths it closed the client but carried on opening the
+// remaining files on the nil client, which panicked. The watcher logged
+// "Failed to scan files from path" on every poll forever, inside Connect.
+func TestSFTPInputReconnectsAfterConnectionDrop(t *testing.T) {
+	for _, watcher := range []bool{false, true} {
+		t.Run(fmt.Sprintf("watcher=%t", watcher), func(t *testing.T) {
+			if watcher {
+				// An idle watcher polls again without waiting, a stack frame
+				// per poll, until the stack overflows.
+				t.Skip("needs the watcher fix in https://github.com/warpstreamlabs/bento/pull/1185")
+			}
+			srv := startTestSFTPServer(t)
+			want := map[string]int{"a": 1, "b": 1, "c": 1}
+			for name := range want {
+				srv.writeFile(t, name+".txt", name)
+			}
+
+			var got received
+			var dropOnce sync.Once
+			done := runInputStream(t, srv, watcher, "", func(ctx context.Context, m *service.Message) error {
+				dropOnce.Do(srv.dropConnections)
+				return got.add(ctx, m)
+			})
+
+			if watcher {
+				assert.Eventually(t, func() bool { return len(got.get()) == len(want) }, 10*time.Second, 10*time.Millisecond)
+			} else {
+				waitForStream(t, done)
+			}
+			assert.Equal(t, want, got.get())
+		})
+	}
+}
+
+// A file whose read is cut short by a lost connection must be read again
+// after reconnecting, not acked as fully read.
+func TestSFTPInputRereadsFileInterruptedByConnectionDrop(t *testing.T) {
+	for _, watcher := range []bool{false, true} {
+		t.Run(fmt.Sprintf("watcher=%t", watcher), func(t *testing.T) {
+			if watcher {
+				// An idle watcher polls again without waiting, a stack frame
+				// per poll, until the stack overflows.
+				t.Skip("needs the watcher fix in https://github.com/warpstreamlabs/bento/pull/1185")
+			}
+			srv := startTestSFTPServer(t)
+
+			// a.txt is far bigger than the lines scanner's buffer, so that it
+			// is still being read when the connection drops.
+			var aLines []string
+			for i := range 2000 {
+				aLines = append(aLines, fmt.Sprintf("a-%04d-%s", i, strings.Repeat("x", 90)))
+			}
+			srv.writeFile(t, "a.txt", strings.Join(aLines, "\n")+"\n")
+			srv.writeFile(t, "b.txt", "b\n")
+
+			// Files are listed in directory order, so b.txt may be read first.
+			// Drop the connection once a.txt has started.
+			var got received
+			var dropOnce sync.Once
+			done := runInputStream(t, srv, watcher, "lines", func(ctx context.Context, m *service.Message) error {
+				if b, _ := m.AsBytes(); string(b) == aLines[0] {
+					dropOnce.Do(srv.dropConnections)
+				}
+				return got.add(ctx, m)
+			})
+
+			want := append([]string{"b"}, aLines...)
+			readAll := func() bool {
+				counts := got.get()
+				for _, line := range want {
+					if counts[line] == 0 {
+						return false
+					}
+				}
+				return true
+			}
+			if watcher {
+				assert.Eventually(t, readAll, 10*time.Second, 10*time.Millisecond)
+			} else {
+				waitForStream(t, done)
+				assert.True(t, readAll())
+			}
+
+			// a.txt was read again from the start.
+			assert.Equal(t, 2, got.get()[aLines[0]])
+		})
+	}
+}
+
+// Closing the input must close the SSH connection, not just the SFTP session
+// on it.
+func TestSFTPInputClosesSSHConnection(t *testing.T) {
+	srv := startTestSFTPServer(t)
+	srv.writeFile(t, "a.txt", "a")
+
+	var got received
+	done := runInputStream(t, srv, false, "", got.add)
+	waitForStream(t, done)
+	require.Equal(t, map[string]int{"a": 1}, got.get())
+
+	require.Eventually(t, func() bool { return srv.liveConns() == 0 }, 5*time.Second, 10*time.Millisecond,
+		"%d SSH connections left open", srv.liveConns())
+}
+
+type failingReadCloser struct{ err error }
+
+func (f failingReadCloser) Read([]byte) (int, error) { return 0, f.err }
+func (failingReadCloser) Close() error               { return nil }
+
+// A read sent as the connection closes fails with an error that wraps io.EOF.
+// The scanner must not take it for the end of the file and ack the file as
+// fully read, which would keep the watcher from reading it again and would
+// delete it when delete_on_finish is set.
+func TestSFTPInputConnectionLostMidReadIsNotEndOfFile(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		readErr error
+		wantAck error
+	}{
+		{name: "end of file", readErr: io.EOF},
+		{name: "lost connection", readErr: fmt.Errorf("failed to send packet: %w", io.EOF), wantAck: pkgsftp.ErrSSHFxConnectionLost},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			parsed, err := sftpInputSpec().ParseYAML(`
+address: localhost:22
+paths: [ "*.txt" ]
+`, nil)
+			require.NoError(t, err)
+			r, err := newSFTPReaderFromParsed(parsed, service.MockResources())
+			require.NoError(t, err)
+
+			acked := false
+			var ackErr error
+			scanner, err := r.scannerCtor.Create(connLostReader{failingReadCloser{tt.readErr}}, func(_ context.Context, err error) error {
+				acked, ackErr = true, err
+				return nil
+			}, service.NewScannerSourceDetails())
+			require.NoError(t, err)
+
+			// Read the way ReadBatch does: until the scanner returns an error,
+			// then close it.
+			ctx := t.Context()
+			for range 3 {
+				_, ackFn, err := scanner.NextBatch(ctx)
+				if err != nil {
+					break
+				}
+				require.NoError(t, ackFn(ctx, nil))
+			}
+			require.NoError(t, scanner.Close(ctx))
+
+			require.True(t, acked)
+			if tt.wantAck == nil {
+				require.NoError(t, ackErr)
+			} else {
+				require.ErrorIs(t, ackErr, tt.wantAck)
+			}
+		})
+	}
+}
