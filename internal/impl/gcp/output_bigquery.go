@@ -256,10 +256,8 @@ type gcpBigQueryOutput struct {
 	conf      gcpBigQueryOutputConfig
 	clientURL gcpBQClientURL
 
-	client *bigquery.Client
-	// datasetProject is the project holding the dataset: project, or the one
-	// detected from the credentials when project is not set.
-	datasetProject string
+	client         *bigquery.Client
+	datasetProject string // datasetProject is the project holding the dataset
 	connMut        sync.RWMutex
 
 	fieldDelimiterBytes []byte
@@ -332,21 +330,24 @@ func (g *gcpBigQueryOutput) Connect(ctx context.Context) (err error) {
 		err = fmt.Errorf("error creating big query client: %w", err)
 		return
 	}
-	datasetProject := client.Project()
-	if g.conf.JobProjectID != "" {
-		// Load jobs are created in the client's project, so they need a client in
-		// job_project. The dataset is still referenced in datasetProject.
-		_ = client.Close()
-		if client, err = g.clientURL.NewClient(context.Background(), g.conf.JobProjectID, opts...); err != nil {
-			err = fmt.Errorf("error creating big query client: %w", err)
-			return
-		}
-	}
 	defer func() {
 		if err != nil {
 			client.Close()
 		}
 	}()
+
+	datasetProject := client.Project()
+	if g.conf.JobProjectID != "" {
+		// Load jobs are created in the client's project, so they need a client in
+		// job_project. The dataset is still referenced in datasetProject.
+		var jobClient *bigquery.Client
+		if jobClient, err = g.clientURL.NewClient(context.Background(), g.conf.JobProjectID, opts...); err != nil {
+			err = fmt.Errorf("error creating big query client: %w", err)
+			return
+		}
+		_ = client.Close()
+		client = jobClient
+	}
 
 	dataset := client.DatasetInProject(datasetProject, g.conf.DatasetID)
 	if _, err = dataset.Metadata(ctx); err != nil {
