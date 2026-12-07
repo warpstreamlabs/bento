@@ -172,6 +172,49 @@ func TestSFTPInputRereadsFileInterruptedByConnectionDrop(t *testing.T) {
 	}
 }
 
+// A watcher whose connection drops while it has nothing to read must
+// reconnect and go on finding new files, not poll the dead connection.
+func TestSFTPInputWatcherReconnectsWhenIdle(t *testing.T) {
+	// An idle watcher polls again without waiting, a stack frame per poll,
+	// until the stack overflows.
+	t.Skip("needs the watcher fix in https://github.com/warpstreamlabs/bento/pull/1185")
+
+	srv := startTestSFTPServer(t)
+	srv.writeFile(t, "a.txt", "a")
+
+	var got received
+	runInputStream(t, srv, true, "", got.add)
+	require.Eventually(t, func() bool { return got.get()["a"] == 1 }, 10*time.Second, 10*time.Millisecond)
+
+	srv.dropConnections()
+	srv.writeFile(t, "b.txt", "b")
+	require.Eventually(t, func() bool { return got.get()["b"] == 1 }, 10*time.Second, 10*time.Millisecond,
+		"the watcher did not reconnect")
+	assert.Equal(t, map[string]int{"a": 1, "b": 1}, got.get())
+}
+
+// Client.Glob drops the errors of the requests it makes, so on a dead
+// connection it reports no matches. glob must report the lost connection, or a
+// static-path input would end without reading its files.
+func TestSFTPGlobReportsLostConnection(t *testing.T) {
+	srv := startTestSFTPServer(t)
+	srv.writeFile(t, "a.txt", "a")
+
+	client, err := Credentials{}.GetClient(nil, srv.address)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	paths, err := glob(client, "*.txt")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a.txt"}, paths)
+
+	srv.dropConnections()
+	paths, err = glob(client, "*.txt")
+	require.Error(t, err)
+	assert.True(t, isConnLost(err), "not a lost connection: %v", err)
+	assert.Empty(t, paths)
+}
+
 // Closing the input must close the SSH connection, not just the SFTP session
 // on it.
 func TestSFTPInputClosesSSHConnection(t *testing.T) {

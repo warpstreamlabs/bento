@@ -338,6 +338,21 @@ func (s *sftpReader) dropClientLocked(err error) {
 	s.client = nil
 }
 
+// glob is client.Glob, except that it reports a lost connection. Glob drops
+// the errors of the requests it makes and returns no matches, so on a dead
+// connection it would look like nothing matched. A connection that is up after
+// Glob was up throughout it, since a client never gets its connection back.
+func glob(client *sftp.Client, pattern string) ([]string, error) {
+	paths, err := client.Glob(pattern)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := client.Getwd(); isConnLost(err) {
+		return nil, err
+	}
+	return paths, nil
+}
+
 // requeueStaticPath puts path back at the front of the static path list, so
 // that a file a lost connection kept from being read is read after
 // reconnecting. The watcher needs nothing here: nacking a path clears its
@@ -429,7 +444,7 @@ func (w *watcherPathProvider) Next(ctx context.Context, client *sftp.Client) (st
 	var connErr error
 	if cerr := w.mgr.AccessCache(ctx, w.cacheName, func(cache service.Cache) {
 		for _, p := range w.targetPaths {
-			paths, err := client.Glob(p)
+			paths, err := glob(client, p)
 			if err != nil {
 				if isConnLost(err) {
 					connErr = fmt.Errorf("scanning files from path %v: %w", p, err)
@@ -497,7 +512,7 @@ func (s *sftpReader) getFilePathProvider(_ context.Context) (pathProvider, error
 	if !s.watcherEnabled {
 		var filepaths []string
 		for _, p := range s.paths {
-			paths, err := s.client.Glob(p)
+			paths, err := glob(s.client, p)
 			if err != nil {
 				// Skipping the path would end the input without reading it.
 				if isConnLost(err) {
