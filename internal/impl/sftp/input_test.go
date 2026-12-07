@@ -2,9 +2,12 @@ package sftp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +24,13 @@ import (
 // input and passes each message to consume. With static paths the stream ends
 // once every file is read; with the watcher it runs until the test ends.
 func runInputStream(t *testing.T, srv *testSFTPServer, watcher bool, scanner string, consume service.MessageHandlerFunc) <-chan error {
+	t.Helper()
+	return runInputStreamWith(t, service.NewStreamBuilder(), srv, watcher, scanner, consume)
+}
+
+// runInputStreamWith is runInputStream with a stream builder from a given
+// environment, e.g. one with test plugins.
+func runInputStreamWith(t *testing.T, sb *service.StreamBuilder, srv *testSFTPServer, watcher bool, scanner string, consume service.MessageHandlerFunc) <-chan error {
 	t.Helper()
 
 	conf := fmt.Sprintf(`
@@ -42,7 +52,6 @@ sftp:
 `
 	}
 
-	sb := service.NewStreamBuilder()
 	require.NoError(t, sb.AddInputYAML(conf))
 	require.NoError(t, sb.AddCacheYAML(`
 label: files
@@ -76,11 +85,7 @@ func (r *received) add(_ context.Context, m *service.Message) error {
 func (r *received) get() map[string]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	counts := make(map[string]int, len(r.counts))
-	for k, v := range r.counts {
-		counts[k] = v
-	}
-	return counts
+	return maps.Clone(r.counts)
 }
 
 // After the server dropped the connection, the input kept using the dead
@@ -161,6 +166,150 @@ func TestSFTPInputRereadsFileInterruptedByConnectionDrop(t *testing.T) {
 			assert.Equal(t, 2, got.get()[aLines[0]])
 		})
 	}
+}
+
+// A watcher whose connection drops while it has nothing to read must
+// reconnect and go on finding new files, not poll the dead connection.
+func TestSFTPInputWatcherReconnectsWhenIdle(t *testing.T) {
+	srv := startTestSFTPServer(t)
+	srv.writeFile(t, "a.txt", "a")
+
+	var got received
+	runInputStream(t, srv, true, "", got.add)
+	require.Eventually(t, func() bool { return got.get()["a"] == 1 }, 10*time.Second, 10*time.Millisecond)
+
+	srv.dropConnections()
+	srv.writeFile(t, "b.txt", "b")
+	require.Eventually(t, func() bool { return got.get()["b"] == 1 }, 10*time.Second, 10*time.Millisecond,
+		"the watcher did not reconnect")
+	assert.Equal(t, map[string]int{"a": 1, "b": 1}, got.get())
+}
+
+// Client.Glob drops the errors of the requests it makes, so on a dead
+// connection it reports no matches. glob must report the lost connection, or a
+// static-path input would end without reading its files.
+func TestSFTPGlobReportsLostConnection(t *testing.T) {
+	srv := startTestSFTPServer(t)
+	srv.writeFile(t, "a.txt", "a")
+
+	client, err := Credentials{}.GetClient(nil, srv.address)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	paths, err := glob(client, "*.txt")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a.txt"}, paths)
+
+	srv.dropConnections()
+	paths, err = glob(client, "*.txt")
+	require.Error(t, err)
+	assert.True(t, isConnLost(err), "not a lost connection: %v", err)
+	assert.Empty(t, paths)
+}
+
+// dropOnCreate is a scanner that reads a whole file as one message, like
+// to_the_end, but reads it inside Create, as csv reads its header row there.
+// It calls drop first.
+type dropOnCreate struct{ drop func() }
+
+func (d dropOnCreate) Create(rdr io.ReadCloser, aFn service.AckFunc, _ *service.ScannerSourceDetails) (service.BatchScanner, error) {
+	d.drop()
+	content, err := io.ReadAll(rdr)
+	if err != nil {
+		return nil, err
+	}
+	return service.AutoAggregateBatchScannerAcks(&wholeFile{rdr: rdr, content: content}, aFn), nil
+}
+
+func (dropOnCreate) Close(context.Context) error { return nil }
+
+type wholeFile struct {
+	rdr     io.ReadCloser
+	content []byte
+	done    bool
+}
+
+func (w *wholeFile) NextBatch(context.Context) (service.MessageBatch, error) {
+	if w.done {
+		return nil, io.EOF
+	}
+	w.done = true
+	return service.MessageBatch{service.NewMessage(w.content)}, nil
+}
+
+func (w *wholeFile) Close(context.Context) error { return w.rdr.Close() }
+
+// A connection lost while a scanner reads the file inside Create must put the
+// file back to be read after reconnecting, as one lost while reading does.
+// The input used to drop the file and keep the dead client.
+func TestSFTPInputRereadsFileWhenScannerCreateLosesConnection(t *testing.T) {
+	srv := startTestSFTPServer(t)
+	srv.writeFile(t, "a.txt", "a")
+	srv.writeFile(t, "b.txt", "b")
+
+	env := service.GlobalEnvironment().Clone()
+	var dropOnce sync.Once
+	require.NoError(t, env.RegisterBatchScannerCreator("drop_on_create", service.NewConfigSpec(),
+		func(*service.ParsedConfig, *service.Resources) (service.BatchScannerCreator, error) {
+			return dropOnCreate{drop: func() { dropOnce.Do(srv.dropConnections) }}, nil
+		}))
+
+	var got received
+	done := runInputStreamWith(t, env.NewStreamBuilder(), srv, false, "drop_on_create", got.add)
+	waitForStream(t, done)
+	assert.Equal(t, map[string]int{"a": 1, "b": 1}, got.get())
+}
+
+// A scanner that fails in Create, such as csv on an empty file, used to leave
+// a nil scanner behind, and the next read panicked. The file must be skipped.
+func TestSFTPInputSkipsFileWhenScannerCreateFails(t *testing.T) {
+	srv := startTestSFTPServer(t)
+	srv.writeFile(t, "a.txt", "")
+	srv.writeFile(t, "b.txt", "x\n1\n")
+
+	var got received
+	done := runInputStream(t, srv, false, "csv", got.add)
+	waitForStream(t, done)
+	assert.Equal(t, map[string]int{`{"x":"1"}`: 1}, got.get())
+}
+
+// With delete_on_finish, an ack that arrives after the input dropped its client
+// opens a private client to delete the file. When that failed too, because
+// the server was still down, the ack closed the nil client and panicked.
+func TestSFTPInputDeleteOnFinishAckWhileServerDown(t *testing.T) {
+	srv := startTestSFTPServer(t)
+	srv.writeFile(t, "a.txt", "a")
+
+	parsed, err := sftpInputSpec().ParseYAML(fmt.Sprintf(`
+address: %s
+paths: [ "*.txt" ]
+delete_on_finish: true
+`, srv.address), nil)
+	require.NoError(t, err)
+	r, err := newSFTPReaderFromParsed(parsed, service.MockResources())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Close(context.Background()) })
+
+	// Read a.txt to the end, so that acking its message acks the file. This
+	// test calls the reader directly, since a stream can't hold the ack back
+	// until the reader has dropped its client.
+	ctx := t.Context()
+	require.NoError(t, r.Connect(ctx))
+	batch, ackFn, err := r.ReadBatch(ctx)
+	require.NoError(t, err)
+	require.Len(t, batch, 1)
+	_, _, err = r.ReadBatch(ctx)
+	require.ErrorIs(t, err, service.ErrNotConnected)
+
+	// The server goes down and the input drops its client, as it does after
+	// losing the connection while reading the next file.
+	srv.stop()
+	r.scannerMut.Lock()
+	r.dropClientLocked(errors.New("connection lost"))
+	r.scannerMut.Unlock()
+
+	require.ErrorContains(t, ackFn(ctx, nil), "obtain private client")
+	assert.FileExists(t, filepath.Join(srv.dir, "a.txt"))
 }
 
 // Closing the input must close the SSH connection, not just the SFTP session

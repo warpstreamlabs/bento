@@ -21,8 +21,9 @@ import (
 // temporary directory and can drop every open connection on demand. Paths
 // used by tests must be relative, so that they resolve inside dir.
 type testSFTPServer struct {
-	address string
-	dir     string
+	address  string
+	dir      string
+	listener net.Listener
 
 	mu    sync.Mutex
 	conns []net.Conn
@@ -45,13 +46,11 @@ func startTestSFTPServer(t *testing.T) *testSFTPServer {
 	require.NoError(t, err)
 
 	srv := &testSFTPServer{
-		address: l.Addr().String(),
-		dir:     t.TempDir(),
+		address:  l.Addr().String(),
+		dir:      t.TempDir(),
+		listener: l,
 	}
-	t.Cleanup(func() {
-		_ = l.Close()
-		srv.dropConnections()
-	})
+	t.Cleanup(srv.stop)
 
 	go func() {
 		for {
@@ -130,6 +129,12 @@ func (s *testSFTPServer) dropConnections() {
 		_ = c.Close()
 	}
 	s.conns = nil
+}
+
+// stop shuts the server down: it drops every connection and refuses new ones.
+func (s *testSFTPServer) stop() {
+	_ = s.listener.Close()
+	s.dropConnections()
 }
 
 // liveConns returns how many SSH connections to the server are still up.

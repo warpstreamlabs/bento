@@ -11,7 +11,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
- - `sftp` input now reconnects after the SSH connection drops. Static paths no longer skip the remaining files or panic, the watcher no longer polls the dead connection forever, and a file cut short by the drop is read again instead of being acked (and deleted with `delete_on_finish`) as fully read. The `sftp` input and output also close the SSH connection when they close or drop their client, which used to leak it @brokenjacobs
+ - `sftp` input now reconnects after the SSH connection drops. Static paths no longer skip the remaining files or panic, the watcher no longer polls the dead connection forever, and a file cut short by the drop is read again instead of being acked (and deleted with `delete_on_finish`) as fully read. The `sftp` input and output also close the SSH connection when they close or drop their client, which used to leak it. A file whose scanner fails to start, such as an empty file with the `csv` scanner, is now skipped instead of crashing the `sftp` input @brokenjacobs
  - `sftp` input's watcher now waits `watcher.poll_interval` between polls, and stops polling when the input shuts down. It used to poll the server again as soon as a poll finished, with a new stack frame per poll @brokenjacobs
  - `json_schema` processor now accepts `https://` URLs in `schema_path` @Omar1H1
  - `opensearch` output now cancels in-flight bulk requests triggered mid-batch when the batch context is cancelled @pcbeingused333

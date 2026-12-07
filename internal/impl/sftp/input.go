@@ -222,7 +222,10 @@ func (s *sftpReader) Connect(ctx context.Context) (err error) {
 
 	details := service.NewScannerSourceDetails()
 	details.SetName(nextPath)
-	if s.scanner, err = s.scannerCtor.Create(connLostReader{file}, func(ctx context.Context, aErr error) (outErr error) {
+	// Create returns a nil scanner in a non-nil interface on error, so only
+	// keep the scanner once it is known to be good.
+	var scanner codec.DeprecatedFallbackStream
+	if scanner, err = s.scannerCtor.Create(connLostReader{file}, func(ctx context.Context, aErr error) (outErr error) {
 		_ = s.pathProvider.Ack(ctx, nextPath, aErr)
 		if aErr != nil {
 			return nil
@@ -233,10 +236,11 @@ func (s *sftpReader) Connect(ctx context.Context) (err error) {
 			if client == nil {
 				if client, outErr = s.creds.GetClient(s.mgr.FS(), s.address); outErr != nil {
 					outErr = fmt.Errorf("obtain private client: %w", outErr)
+				} else {
+					defer func() {
+						_ = client.Close()
+					}()
 				}
-				defer func() {
-					_ = client.Close()
-				}()
 			}
 			if outErr == nil {
 				if outErr = client.Remove(nextPath); outErr != nil {
@@ -249,8 +253,16 @@ func (s *sftpReader) Connect(ctx context.Context) (err error) {
 	}, details); err != nil {
 		_ = file.Close()
 		_ = s.pathProvider.Ack(ctx, nextPath, err)
+		// Scanners such as csv read the file in Create. Reads go through
+		// connLostReader, so a lost connection shows as
+		// ErrSSHFxConnectionLost, while io.EOF is the real end of the file.
+		if errors.Is(err, sftp.ErrSSHFxConnectionLost) {
+			s.requeueStaticPath(nextPath)
+			s.dropClientLocked(err)
+		}
 		return err
 	}
+	s.scanner = scanner
 	s.currentPath = nextPath
 
 	s.log.Debugf("Consuming from file '%v'", nextPath)
@@ -336,6 +348,21 @@ func (s *sftpReader) dropClientLocked(err error) {
 	s.log.With("error", err).Warnf("Lost connection to SFTP server at %s, reconnecting", s.address)
 	_ = s.client.Close()
 	s.client = nil
+}
+
+// glob is client.Glob, except that it reports a lost connection. Glob drops
+// the errors of the requests it makes and returns no matches, so on a dead
+// connection it would look like nothing matched. A connection that is up after
+// Glob was up throughout it, since a client never gets its connection back.
+func glob(client *sftp.Client, pattern string) ([]string, error) {
+	paths, err := client.Glob(pattern)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := client.Getwd(); isConnLost(err) {
+		return nil, err
+	}
+	return paths, nil
 }
 
 // requeueStaticPath puts path back at the front of the static path list, so
@@ -448,7 +475,7 @@ func (w *watcherPathProvider) findNewPaths(ctx context.Context, client *sftp.Cli
 	var connErr error
 	if cerr := w.mgr.AccessCache(ctx, w.cacheName, func(cache service.Cache) {
 		for _, p := range w.targetPaths {
-			paths, err := client.Glob(p)
+			paths, err := glob(client, p)
 			if err != nil {
 				if isConnLost(err) {
 					connErr = fmt.Errorf("scanning files from path %v: %w", p, err)
@@ -512,7 +539,7 @@ func (s *sftpReader) getFilePathProvider(_ context.Context) (pathProvider, error
 	if !s.watcherEnabled {
 		var filepaths []string
 		for _, p := range s.paths {
-			paths, err := s.client.Glob(p)
+			paths, err := glob(s.client, p)
 			if err != nil {
 				// Skipping the path would end the input without reading it.
 				if isConnLost(err) {
