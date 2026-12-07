@@ -3,7 +3,6 @@ package gcp
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -75,13 +74,7 @@ func gcpBigQueryOutputConfigFromParsed(conf *service.ParsedConfig) (gconf gcpBig
 	if gconf.ProjectID == "" {
 		gconf.ProjectID = bigquery.DetectProjectID
 	}
-	if gconf.JobProjectID, err = conf.FieldString("job_project"); err != nil {
-		return
-	}
-	if gconf.JobProjectID != "" && gconf.ProjectID == bigquery.DetectProjectID {
-		err = errors.New("project must be set when job_project is set")
-		return
-	}
+	gconf.JobProjectID, _ = conf.FieldString("job_project")
 	if gconf.DatasetID, err = conf.FieldString("dataset"); err != nil {
 		return
 	}
@@ -171,7 +164,7 @@ The same is true for the CSV format.
 
 For the CSV format when the field ` + "`csv.header`" + ` is specified a header row will be inserted as the first line of each message batch. If this field is not provided then the first message of each message batch must include a header line.` + service.OutputPerformanceDocs(true, true)).
 		Field(service.NewStringField("project").Description("The project ID of the dataset to insert data to. If not set, it will be inferred from the credentials or read from the GOOGLE_CLOUD_PROJECT environment variable.").Default("")).
-		Field(service.NewStringField("job_project").Description("The project ID in which load jobs are created and billed, allowing the jobs to run under a different project's slot reservation than the one holding the dataset. If not set, jobs are created in `project`. When set, `project` must also be set.").Advanced().Default("")).
+		Field(service.NewStringField("job_project").Description("The project ID in which load jobs are created and billed, allowing the jobs to run under a different project's slot reservation than the one holding the dataset. If not set, jobs are created in `project`.").Advanced().Optional().Default("")).
 		Field(service.NewStringField("dataset").Description("The BigQuery Dataset ID.")).
 		Field(service.NewInterpolatedStringField("table").Description(`:::caution Interpolation of Message Batches
 It is assumed that the first message in the batch will resolve the bloblang query and that string will be used for all messages in the batch.
@@ -263,8 +256,11 @@ type gcpBigQueryOutput struct {
 	conf      gcpBigQueryOutputConfig
 	clientURL gcpBQClientURL
 
-	client  *bigquery.Client
-	connMut sync.RWMutex
+	client *bigquery.Client
+	// datasetProject is the project holding the dataset: project, or the one
+	// detected from the credentials when project is not set.
+	datasetProject string
+	connMut        sync.RWMutex
 
 	fieldDelimiterBytes []byte
 	csvHeaderBytes      []byte
@@ -331,13 +327,20 @@ func (g *gcpBigQueryOutput) Connect(ctx context.Context) (err error) {
 	if g.conf.Endpoint != "" {
 		opts = append(opts, option.WithoutAuthentication(), option.WithEndpoint(g.conf.Endpoint))
 	}
-	clientProject := g.conf.ProjectID
-	if g.conf.JobProjectID != "" {
-		clientProject = g.conf.JobProjectID
-	}
-	if client, err = g.clientURL.NewClient(context.Background(), clientProject, opts...); err != nil {
+	// The client detects the project from the credentials when it is not set.
+	if client, err = g.clientURL.NewClient(context.Background(), g.conf.ProjectID, opts...); err != nil {
 		err = fmt.Errorf("error creating big query client: %w", err)
 		return
+	}
+	datasetProject := client.Project()
+	if g.conf.JobProjectID != "" {
+		// Load jobs are created in the client's project, so they need a client in
+		// job_project. The dataset is still referenced in datasetProject.
+		_ = client.Close()
+		if client, err = g.clientURL.NewClient(context.Background(), g.conf.JobProjectID, opts...); err != nil {
+			err = fmt.Errorf("error creating big query client: %w", err)
+			return
+		}
 	}
 	defer func() {
 		if err != nil {
@@ -345,7 +348,7 @@ func (g *gcpBigQueryOutput) Connect(ctx context.Context) (err error) {
 		}
 	}()
 
-	dataset := g.dataset(client)
+	dataset := client.DatasetInProject(datasetProject, g.conf.DatasetID)
 	if _, err = dataset.Metadata(ctx); err != nil {
 		if hasStatusCode(err, http.StatusNotFound) {
 			err = fmt.Errorf("dataset does not exist: %v", g.conf.DatasetID)
@@ -373,17 +376,8 @@ func (g *gcpBigQueryOutput) Connect(ctx context.Context) (err error) {
 	}
 
 	g.client = client
+	g.datasetProject = datasetProject
 	return nil
-}
-
-// dataset returns the configured dataset. Jobs run in the client's project, which
-// is job_project when set, so the dataset is then referenced in project instead.
-func (g *gcpBigQueryOutput) dataset(client *bigquery.Client) *bigquery.Dataset {
-	project := client.Project()
-	if g.conf.JobProjectID != "" {
-		project = g.conf.ProjectID
-	}
-	return client.DatasetInProject(project, g.conf.DatasetID)
 }
 
 func hasStatusCode(err error, code int) bool {
@@ -441,7 +435,7 @@ func (g *gcpBigQueryOutput) WriteBatch(ctx context.Context, batch service.Messag
 }
 
 func (g *gcpBigQueryOutput) createTableLoader(data *[]byte) *bigquery.Loader {
-	table := g.dataset(g.client).Table(g.conf.tableString)
+	table := g.client.DatasetInProject(g.datasetProject, g.conf.DatasetID).Table(g.conf.tableString)
 
 	source := bigquery.NewReaderSource(bytes.NewReader(*data))
 	source.SourceFormat = bigquery.DataFormat(g.conf.Format)

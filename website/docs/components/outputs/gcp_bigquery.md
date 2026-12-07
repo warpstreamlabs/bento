@@ -143,7 +143,7 @@ Default: `""`
 
 ### `job_project`
 
-The project ID in which load jobs are created and billed, allowing the jobs to run under a different project's slot reservation than the one holding the dataset. If not set, jobs are created in `project`. When set, `project` must also be set.
+The project ID in which load jobs are created and billed, allowing the jobs to run under a different project's slot reservation than the one holding the dataset. If not set, jobs are created in `project`.
 
 
 Type: `string`  

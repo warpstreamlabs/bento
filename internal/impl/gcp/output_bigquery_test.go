@@ -512,65 +512,76 @@ table: table_meow
 }
 
 func TestGCPBigQueryOutputWriteJobProjectOk(t *testing.T) {
-	var body []byte
-	var jobStatusChecked bool
-	server := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			// the dataset lives in the data project
-			case "/projects/project_meow/datasets/dataset_meow":
-				_, _ = w.Write([]byte(`{"id" : "dataset_meow"}`))
-			// the load job is created in the job project
-			case "/upload/bigquery/v2/projects/job_project_meow/jobs":
-				body, _ = io.ReadAll(r.Body)
-				_, _ = w.Write([]byte(`{"jobReference" : {"jobId" : "1", "projectId" : "job_project_meow"}}`))
-			case "/projects/job_project_meow/jobs/1":
-				jobStatusChecked = true
-				_, _ = w.Write([]byte(`{"status":{"state":"DONE"}}`))
-			default:
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte("{}"))
-			}
-		}),
-	)
-	defer server.Close()
-
-	config := gcpBigQueryConfFromYAML(t, `
+	tests := map[string]struct {
+		yaml       string
+		envProject string
+	}{
+		"explicit project": {
+			yaml: `
 project: project_meow
 job_project: job_project_meow
 dataset: dataset_meow
 table: table_meow
-`)
-
-	output, err := newGCPBigQueryOutput(config, nil)
-	require.NoError(t, err)
-
-	output.clientURL = gcpBQClientURL(server.URL)
-
-	require.NoError(t, output.Connect(context.Background()))
-	defer output.Close(context.Background())
-
-	err = output.WriteBatch(context.Background(), service.MessageBatch{
-		service.NewMessage([]byte(`{"what1":"meow1"}`)),
-	})
-	require.NoError(t, err)
-	require.True(t, jobStatusChecked)
-
-	// the destination table still points at the data project
-	assert.Contains(t, string(body), `"destinationTable":{"datasetId":"dataset_meow","projectId":"project_meow","tableId":"table_meow"}`)
-	assert.Contains(t, string(body), `"projectId":"job_project_meow"`)
-}
-
-func TestGCPBigQueryOutputJobProjectRequiresProject(t *testing.T) {
-	parsedConf, err := gcpBigQueryConfig().ParseYAML(`
+`,
+		},
+		"detected project": {
+			yaml: `
 job_project: job_project_meow
 dataset: dataset_meow
 table: table_meow
-`, nil)
-	require.NoError(t, err)
+`,
+			envProject: "project_meow",
+		},
+	}
 
-	_, err = gcpBigQueryOutputConfigFromParsed(parsedConf)
-	require.ErrorContains(t, err, "project must be set when job_project is set")
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			if test.envProject != "" {
+				t.Setenv("GOOGLE_CLOUD_PROJECT", test.envProject)
+			}
+
+			var body []byte
+			var jobStatusChecked bool
+			server := httptest.NewServer(
+				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					// the dataset lives in the data project
+					case "/projects/project_meow/datasets/dataset_meow":
+						_, _ = w.Write([]byte(`{"id" : "dataset_meow"}`))
+					// the load job is created in the job project
+					case "/upload/bigquery/v2/projects/job_project_meow/jobs":
+						body, _ = io.ReadAll(r.Body)
+						_, _ = w.Write([]byte(`{"jobReference" : {"jobId" : "1", "projectId" : "job_project_meow"}}`))
+					case "/projects/job_project_meow/jobs/1":
+						jobStatusChecked = true
+						_, _ = w.Write([]byte(`{"status":{"state":"DONE"}}`))
+					default:
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = w.Write([]byte("{}"))
+					}
+				}),
+			)
+			defer server.Close()
+
+			output, err := newGCPBigQueryOutput(gcpBigQueryConfFromYAML(t, test.yaml), nil)
+			require.NoError(t, err)
+
+			output.clientURL = gcpBQClientURL(server.URL)
+
+			require.NoError(t, output.Connect(context.Background()))
+			defer output.Close(context.Background())
+
+			err = output.WriteBatch(context.Background(), service.MessageBatch{
+				service.NewMessage([]byte(`{"what1":"meow1"}`)),
+			})
+			require.NoError(t, err)
+			require.True(t, jobStatusChecked)
+
+			// the destination table still points at the data project
+			assert.Contains(t, string(body), `"destinationTable":{"datasetId":"dataset_meow","projectId":"project_meow","tableId":"table_meow"}`)
+			assert.Contains(t, string(body), `"projectId":"job_project_meow"`)
+		})
+	}
 }
 
 func TestGCPBigQueryOutputWriteError(t *testing.T) {
