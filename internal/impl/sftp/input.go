@@ -409,6 +409,8 @@ type watcherPathProvider struct {
 }
 
 func (w *watcherPathProvider) Next(ctx context.Context, client *sftp.Client) (string, error) {
+	// A loop, not a call to Next after each poll: that would add a stack frame
+	// per poll for as long as the watcher finds nothing new.
 	for {
 		if len(w.expandedPaths) > 0 {
 			nextPath := w.expandedPaths[0]
@@ -418,12 +420,16 @@ func (w *watcherPathProvider) Next(ctx context.Context, client *sftp.Client) (st
 
 		// The first poll runs straight away, and each later one waits until
 		// poll_interval has passed since the previous one started.
-		if !w.nextPoll.IsZero() {
+		if waitFor := time.Until(w.nextPoll); waitFor > 0 {
 			select {
-			case <-time.After(time.Until(w.nextPoll)):
+			case <-time.After(waitFor):
 			case <-ctx.Done():
-				return "", ctx.Err()
 			}
+		}
+		// Checked even when there was no wait, since a poll that takes longer
+		// than poll_interval would otherwise never see the context end.
+		if err := ctx.Err(); err != nil {
+			return "", err
 		}
 		w.nextPoll = time.Now().Add(w.pollInterval)
 

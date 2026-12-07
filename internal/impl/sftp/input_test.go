@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -89,11 +90,6 @@ func (r *received) get() map[string]int {
 func TestSFTPInputReconnectsAfterConnectionDrop(t *testing.T) {
 	for _, watcher := range []bool{false, true} {
 		t.Run(fmt.Sprintf("watcher=%t", watcher), func(t *testing.T) {
-			if watcher {
-				// An idle watcher polls again without waiting, a stack frame
-				// per poll, until the stack overflows.
-				t.Skip("needs the watcher fix in https://github.com/warpstreamlabs/bento/pull/1185")
-			}
 			srv := startTestSFTPServer(t)
 			want := map[string]int{"a": 1, "b": 1, "c": 1}
 			for name := range want {
@@ -122,11 +118,6 @@ func TestSFTPInputReconnectsAfterConnectionDrop(t *testing.T) {
 func TestSFTPInputRereadsFileInterruptedByConnectionDrop(t *testing.T) {
 	for _, watcher := range []bool{false, true} {
 		t.Run(fmt.Sprintf("watcher=%t", watcher), func(t *testing.T) {
-			if watcher {
-				// An idle watcher polls again without waiting, a stack frame
-				// per poll, until the stack overflows.
-				t.Skip("needs the watcher fix in https://github.com/warpstreamlabs/bento/pull/1185")
-			}
 			srv := startTestSFTPServer(t)
 
 			// a.txt is far bigger than the lines scanner's buffer, so that it
@@ -241,5 +232,45 @@ paths: [ "*.txt" ]
 				require.ErrorIs(t, ackErr, tt.wantAck)
 			}
 		})
+	}
+}
+
+// With nothing to read, the watcher used to poll again straight away instead
+// of waiting poll_interval, and didn't check its context between polls, so
+// Next never returned.
+func TestWatcherNextWaitsForPollInterval(t *testing.T) {
+	// From https://github.com/warpstreamlabs/bento/issues/1184
+	clientConn, serverConn := net.Pipe()
+	server := pkgsftp.NewRequestServer(serverConn, pkgsftp.InMemHandler())
+	go func() { _ = server.Serve() }()
+
+	client, err := pkgsftp.NewClientPipe(clientConn, clientConn)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = server.Close()
+	})
+
+	w := &watcherPathProvider{
+		mgr:          service.MockResources(service.MockResourcesOptAddCache("files")),
+		cacheName:    "files",
+		pollInterval: 100 * time.Millisecond,
+		targetPaths:  []string{"/*.txt"},
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.Next(ctx, client)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Next did not return: it ignored poll_interval and its context")
 	}
 }
