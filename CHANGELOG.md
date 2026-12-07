@@ -5,10 +5,21 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased - TBD
 
+### Changed
+
+ - upgrade `opensearch-go` from `v4.5.0` to `v5.2.1` @pcbeingused333
+
 ### Fixed
 
  - `sftp` input now reconnects after the SSH connection drops. Static paths no longer skip the remaining files or panic, the watcher no longer polls the dead connection forever, and a file cut short by the drop is read again instead of being acked (and deleted with `delete_on_finish`) as fully read. The `sftp` input and output also close the SSH connection when they close or drop their client, which used to leak it @brokenjacobs
+ - `json_schema` processor now accepts `https://` URLs in `schema_path` @Omar1H1
+ - `opensearch` output now cancels in-flight bulk requests triggered mid-batch when the batch context is cancelled @pcbeingused333
  - `open_telemetry_collector` and `jaeger` tracers now follow an incoming parent span's sampling decision, applying the configured ratio only to root spans @piratecarrot
+ - The `hdfs` output now returns the error from closing the file, which is when HDFS confirms the written data, instead of silently dropping it
+ - `kafka_franz` output `partitioner` option `crc32_hash`, which partitions by a CRC32 hash of the key modulo the topic's partition @clayton-midnite
+ - `mqtt` input no longer leaves a connection open each time it reconnects after a failed subscription, such as one with an invalid topic filter (`a/#/b`) or a `qos` above 2 @triswell
+ - `fallback` output no longer panics with `send on closed channel` when an output fails a batch while the stream is shutting down @weird-oecophylla
+ - `schema_registry_encode` no longer copies the whole batch for every message when resolving the subject @weichong-allium
 
 ## 1.23.0 - 2026-11-16
 
