@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -83,11 +84,7 @@ func (r *received) add(_ context.Context, m *service.Message) error {
 func (r *received) get() map[string]int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	counts := make(map[string]int, len(r.counts))
-	for k, v := range r.counts {
-		counts[k] = v
-	}
-	return counts
+	return maps.Clone(r.counts)
 }
 
 // After the server dropped the connection, the input kept using the dead
