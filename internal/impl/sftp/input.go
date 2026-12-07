@@ -222,7 +222,10 @@ func (s *sftpReader) Connect(ctx context.Context) (err error) {
 
 	details := service.NewScannerSourceDetails()
 	details.SetName(nextPath)
-	if s.scanner, err = s.scannerCtor.Create(connLostReader{file}, func(ctx context.Context, aErr error) (outErr error) {
+	// Create returns a nil scanner in a non-nil interface on error, so only
+	// keep the scanner once it is known to be good.
+	var scanner codec.DeprecatedFallbackStream
+	if scanner, err = s.scannerCtor.Create(connLostReader{file}, func(ctx context.Context, aErr error) (outErr error) {
 		_ = s.pathProvider.Ack(ctx, nextPath, aErr)
 		if aErr != nil {
 			return nil
@@ -250,8 +253,16 @@ func (s *sftpReader) Connect(ctx context.Context) (err error) {
 	}, details); err != nil {
 		_ = file.Close()
 		_ = s.pathProvider.Ack(ctx, nextPath, err)
+		// Scanners such as csv read the file in Create. Reads go through
+		// connLostReader, so a lost connection shows as
+		// ErrSSHFxConnectionLost, while io.EOF is the real end of the file.
+		if errors.Is(err, sftp.ErrSSHFxConnectionLost) {
+			s.requeueStaticPath(nextPath)
+			s.dropClientLocked(err)
+		}
 		return err
 	}
+	s.scanner = scanner
 	s.currentPath = nextPath
 
 	s.log.Debugf("Consuming from file '%v'", nextPath)

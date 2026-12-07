@@ -23,6 +23,13 @@ import (
 // once every file is read; with the watcher it runs until the test ends.
 func runInputStream(t *testing.T, srv *testSFTPServer, watcher bool, scanner string, consume service.MessageHandlerFunc) <-chan error {
 	t.Helper()
+	return runInputStreamWith(t, service.NewStreamBuilder(), srv, watcher, scanner, consume)
+}
+
+// runInputStreamWith is runInputStream with a stream builder from a given
+// environment, e.g. one with test plugins.
+func runInputStreamWith(t *testing.T, sb *service.StreamBuilder, srv *testSFTPServer, watcher bool, scanner string, consume service.MessageHandlerFunc) <-chan error {
+	t.Helper()
 
 	conf := fmt.Sprintf(`
 sftp:
@@ -43,7 +50,6 @@ sftp:
 `
 	}
 
-	sb := service.NewStreamBuilder()
 	require.NoError(t, sb.AddInputYAML(conf))
 	require.NoError(t, sb.AddCacheYAML(`
 label: files
@@ -215,6 +221,72 @@ func TestSFTPGlobReportsLostConnection(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, isConnLost(err), "not a lost connection: %v", err)
 	assert.Empty(t, paths)
+}
+
+// dropOnCreate is a scanner that reads a whole file as one message, like
+// to_the_end, but reads it inside Create, as csv reads its header row there.
+// It calls drop first.
+type dropOnCreate struct{ drop func() }
+
+func (d dropOnCreate) Create(rdr io.ReadCloser, aFn service.AckFunc, _ *service.ScannerSourceDetails) (service.BatchScanner, error) {
+	d.drop()
+	content, err := io.ReadAll(rdr)
+	if err != nil {
+		return nil, err
+	}
+	return service.AutoAggregateBatchScannerAcks(&wholeFile{rdr: rdr, content: content}, aFn), nil
+}
+
+func (dropOnCreate) Close(context.Context) error { return nil }
+
+type wholeFile struct {
+	rdr     io.ReadCloser
+	content []byte
+	done    bool
+}
+
+func (w *wholeFile) NextBatch(context.Context) (service.MessageBatch, error) {
+	if w.done {
+		return nil, io.EOF
+	}
+	w.done = true
+	return service.MessageBatch{service.NewMessage(w.content)}, nil
+}
+
+func (w *wholeFile) Close(context.Context) error { return w.rdr.Close() }
+
+// A connection lost while a scanner reads the file inside Create must put the
+// file back to be read after reconnecting, as one lost while reading does.
+// The input used to drop the file and keep the dead client.
+func TestSFTPInputRereadsFileWhenScannerCreateLosesConnection(t *testing.T) {
+	srv := startTestSFTPServer(t)
+	srv.writeFile(t, "a.txt", "a")
+	srv.writeFile(t, "b.txt", "b")
+
+	env := service.GlobalEnvironment().Clone()
+	var dropOnce sync.Once
+	require.NoError(t, env.RegisterBatchScannerCreator("drop_on_create", service.NewConfigSpec(),
+		func(*service.ParsedConfig, *service.Resources) (service.BatchScannerCreator, error) {
+			return dropOnCreate{drop: func() { dropOnce.Do(srv.dropConnections) }}, nil
+		}))
+
+	var got received
+	done := runInputStreamWith(t, env.NewStreamBuilder(), srv, false, "drop_on_create", got.add)
+	waitForStream(t, done)
+	assert.Equal(t, map[string]int{"a": 1, "b": 1}, got.get())
+}
+
+// A scanner that fails in Create, such as csv on an empty file, used to leave
+// a nil scanner behind, and the next read panicked. The file must be skipped.
+func TestSFTPInputSkipsFileWhenScannerCreateFails(t *testing.T) {
+	srv := startTestSFTPServer(t)
+	srv.writeFile(t, "a.txt", "")
+	srv.writeFile(t, "b.txt", "x\n1\n")
+
+	var got received
+	done := runInputStream(t, srv, false, "csv", got.add)
+	waitForStream(t, done)
+	assert.Equal(t, map[string]int{`{"x":"1"}`: 1}, got.get())
 }
 
 // With delete_on_finish, an ack that arrives after the input dropped its client
