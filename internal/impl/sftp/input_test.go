@@ -2,8 +2,10 @@ package sftp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -213,6 +215,45 @@ func TestSFTPGlobReportsLostConnection(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, isConnLost(err), "not a lost connection: %v", err)
 	assert.Empty(t, paths)
+}
+
+// With delete_on_finish, an ack that arrives after the input dropped its client
+// opens a private client to delete the file. When that failed too, because
+// the server was still down, the ack closed the nil client and panicked.
+func TestSFTPInputDeleteOnFinishAckWhileServerDown(t *testing.T) {
+	srv := startTestSFTPServer(t)
+	srv.writeFile(t, "a.txt", "a")
+
+	parsed, err := sftpInputSpec().ParseYAML(fmt.Sprintf(`
+address: %s
+paths: [ "*.txt" ]
+delete_on_finish: true
+`, srv.address), nil)
+	require.NoError(t, err)
+	r, err := newSFTPReaderFromParsed(parsed, service.MockResources())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Close(context.Background()) })
+
+	// Read a.txt to the end, so that acking its message acks the file. This
+	// test calls the reader directly, since a stream can't hold the ack back
+	// until the reader has dropped its client.
+	ctx := t.Context()
+	require.NoError(t, r.Connect(ctx))
+	batch, ackFn, err := r.ReadBatch(ctx)
+	require.NoError(t, err)
+	require.Len(t, batch, 1)
+	_, _, err = r.ReadBatch(ctx)
+	require.ErrorIs(t, err, service.ErrNotConnected)
+
+	// The server goes down and the input drops its client, as it does after
+	// losing the connection while reading the next file.
+	srv.stop()
+	r.scannerMut.Lock()
+	r.dropClientLocked(errors.New("connection lost"))
+	r.scannerMut.Unlock()
+
+	require.ErrorContains(t, ackFn(ctx, nil), "obtain private client")
+	assert.FileExists(t, filepath.Join(srv.dir, "a.txt"))
 }
 
 // Closing the input must close the SSH connection, not just the SFTP session

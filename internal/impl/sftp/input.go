@@ -233,10 +233,11 @@ func (s *sftpReader) Connect(ctx context.Context) (err error) {
 			if client == nil {
 				if client, outErr = s.creds.GetClient(s.mgr.FS(), s.address); outErr != nil {
 					outErr = fmt.Errorf("obtain private client: %w", outErr)
+				} else {
+					defer func() {
+						_ = client.Close()
+					}()
 				}
-				defer func() {
-					_ = client.Close()
-				}()
 			}
 			if outErr == nil {
 				if outErr = client.Remove(nextPath); outErr != nil {
