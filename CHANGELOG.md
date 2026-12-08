@@ -11,6 +11,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+ - `aws_s3_stream` output now retries a part upload triggered by `max_buffer_period` with the same backoff as size-triggered uploads, instead of aborting the multipart upload on the first failure
  - `json_schema` processor now accepts `https://` URLs in `schema_path` @Omar1H1
  - `opensearch` output now cancels in-flight bulk requests triggered mid-batch when the batch context is cancelled @pcbeingused333
  - `open_telemetry_collector` and `jaeger` tracers now follow an incoming parent span's sampling decision, applying the configured ratio only to root spans @piratecarrot
