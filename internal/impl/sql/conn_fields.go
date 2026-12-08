@@ -359,7 +359,7 @@ func reworkDSN(driver, dsn string) (string, error) {
 		uq := u.Query()
 		u.Path = uq.Get("database")
 		if username, password := uq.Get("username"), uq.Get("password"); username != "" {
-			if password != "" {
+			if password == "" {
 				u.User = url.User(username)
 			} else {
 				u.User = url.UserPassword(username, password)
