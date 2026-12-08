@@ -88,7 +88,7 @@ func (r *Runner) Run(exec *mapping.Executor, rawInput, prettyOutput bool, input 
 	var resultStr string
 	switch t := result.(type) {
 	case string:
-		resultStr = t
+		resultStr = string(gabs.Wrap(t).EncodeJSON())
 	case []byte:
 		resultStr = string(t)
 	case value.Delete:
