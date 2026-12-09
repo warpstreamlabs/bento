@@ -1,18 +1,28 @@
 package message
 
-import "maps"
+import (
+	"maps"
+	"sync/atomic"
+)
 
 // Contains underlying allocated data for messages.
+//
+// A messageData is not safe for concurrent use by multiple goroutines.
+// ShallowCopy may be called concurrently on the same source (the readOnly
+// flags are atomic), but all other methods require exclusive access.
 type messageData struct {
 	rawBytes []byte // Contents are always read-only
 	err      error
 
-	// Mutable when readOnlyStructured = false
-	readOnlyStructured bool
+	// Mutable when readOnlyStructured = false.
+	// Atomic because ShallowCopy may be called concurrently on the same source
+	// (e.g. workflow processor spawning parallel branches).
+	readOnlyStructured atomic.Bool
 	structured         any // Sometimes mutable
 
-	// Mutable when readOnlyMeta = false
-	readOnlyMeta bool
+	// Mutable when readOnlyMeta = false.
+	// Atomic because ShallowCopy may be called concurrently on the same source.
+	readOnlyMeta atomic.Bool
 	metadata     map[string]any
 }
 
@@ -41,17 +51,17 @@ func (m *messageData) SetStructured(jObj any) {
 	if jObj == nil {
 		m.rawBytes = []byte(`null`)
 		m.structured = nil
-		m.readOnlyStructured = false
+		m.readOnlyStructured.Store(false)
 		return
 	}
 	m.rawBytes = nil
 	m.structured = jObj
-	m.readOnlyStructured = true
+	m.readOnlyStructured.Store(true)
 }
 
 func (m *messageData) SetStructuredMut(jObj any) {
 	m.SetStructured(jObj)
-	m.readOnlyStructured = false
+	m.readOnlyStructured.Store(false)
 }
 
 func (m *messageData) AsStructured() (any, error) {
@@ -69,11 +79,11 @@ func (m *messageData) AsStructured() (any, error) {
 }
 
 func (m *messageData) AsStructuredMut() (any, error) {
-	if m.readOnlyStructured {
+	if m.readOnlyStructured.Load() {
 		if m.structured != nil {
 			m.structured = cloneGeneric(m.structured)
 		}
-		m.readOnlyStructured = true
+		m.readOnlyStructured.Store(false)
 	}
 
 	v, err := m.AsStructured()
@@ -88,17 +98,28 @@ func (m *messageData) AsStructuredMut() (any, error) {
 
 // ShallowCopy returns a copy of the message data that can be mutated without
 // mutating the original message contents (metadata and structured data).
+//
+// Both the original and the copy share the underlying map and structured
+// object. Either can mutate without affecting the other because they both have
+// readOnly flags set to true, so any mutation triggers a copy-on-write clone
+// first. The original is marked read-only here to prevent it from writing
+// directly to the shared map while the copy may be concurrently cloning it.
+//
+// ShallowCopy is safe to call concurrently on the same source. The readOnly
+// flags use atomic operations so that concurrent callers (e.g. workflow
+// processor spawning parallel branches) do not race.
 func (m *messageData) ShallowCopy() *messageData {
-	return &messageData{
-		rawBytes: m.rawBytes,
-		err:      m.err,
-
-		readOnlyStructured: true,
-		structured:         m.structured,
-
-		readOnlyMeta: true,
-		metadata:     m.metadata,
+	m.readOnlyMeta.Store(true)
+	m.readOnlyStructured.Store(true)
+	cp := &messageData{
+		rawBytes:   m.rawBytes,
+		err:        m.err,
+		structured: m.structured,
+		metadata:   m.metadata,
 	}
+	cp.readOnlyMeta.Store(true)
+	cp.readOnlyStructured.Store(true)
+	return cp
 }
 
 // DeepCopy returns a copy of the message data that can be mutated without
@@ -141,7 +162,7 @@ func (m *messageData) IsEmpty() bool {
 }
 
 func (m *messageData) writeableMeta() {
-	if !m.readOnlyMeta {
+	if !m.readOnlyMeta.Load() {
 		return
 	}
 
@@ -153,7 +174,7 @@ func (m *messageData) writeableMeta() {
 	}
 
 	m.metadata = clonedMeta
-	m.readOnlyMeta = false
+	m.readOnlyMeta.Store(false)
 }
 
 func (m *messageData) MetaGetMut(key string) (any, bool) {
