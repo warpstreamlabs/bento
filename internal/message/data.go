@@ -83,7 +83,7 @@ func (m *messageData) AsStructuredMut() (any, error) {
 		if m.structured != nil {
 			m.structured = cloneGeneric(m.structured)
 		}
-		m.readOnlyStructured.Store(true)
+		m.readOnlyStructured.Store(false)
 	}
 
 	v, err := m.AsStructured()
