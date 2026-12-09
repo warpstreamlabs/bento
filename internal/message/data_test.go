@@ -1,6 +1,7 @@
 package message
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 
@@ -88,6 +89,15 @@ func TestConcurrentMutationsFromStructured(t *testing.T) {
 
 			vBytes := local.AsBytes()
 			assert.Equal(t, `{"foo":"baz"}`, string(vBytes))
+
+			vThingMore, err := local.AsStructuredMut()
+			require.NoError(t, err)
+
+			_, err = gabs.Wrap(vThingMore).Set("meow", "foo")
+			require.NoError(t, err)
+
+			vBytes = local.AsBytes()
+			assert.Equal(t, `{"foo":"meow"}`, string(vBytes))
 		})
 	}
 
@@ -177,4 +187,64 @@ func TestShallowCopyIsolatedFromSourceMutations(t *testing.T) {
 		_, exists = source.MetaGetMut("k")
 		assert.False(t, exists)
 	})
+}
+
+// Once a copy has cloned its structured data, it owns the clone: further
+// mutations must not clone it again, otherwise a reference obtained from an
+// earlier AsStructuredMut call is silently detached from the message.
+func TestAsStructuredMutClonesOnce(t *testing.T) {
+	source := newMessageBytes(nil)
+	source.SetStructured(map[string]any{"a": "x"})
+
+	local := source.ShallowCopy()
+
+	first, err := local.AsStructuredMut()
+	require.NoError(t, err)
+
+	second, err := local.AsStructuredMut()
+	require.NoError(t, err)
+
+	first.(map[string]any)["a"] = "y"
+	assert.Equal(t, "y", second.(map[string]any)["a"])
+	assert.Equal(t, "y", getField(t, local))
+	assert.Equal(t, "x", getField(t, source))
+}
+
+// A copy that was mutated owns its data and is writable again, so a copy taken
+// from it must still be isolated from its later mutations.
+func TestShallowCopyOfMutatedCopy(t *testing.T) {
+	root := newMessageBytes(nil)
+	root.SetStructured(map[string]any{"a": "x"})
+
+	source := root.ShallowCopy()
+	setField(t, source, "y1")
+
+	local := source.ShallowCopy()
+	setField(t, source, "y2")
+
+	assert.Equal(t, "y1", getField(t, local))
+	assert.Equal(t, "y2", getField(t, source))
+	assert.Equal(t, "x", getField(t, root))
+}
+
+// Ten successive mutations of a shallow copy of a 50 key document.
+func BenchmarkShallowCopyConsecutiveMutations(b *testing.B) {
+	doc := map[string]any{}
+	for i := range 50 {
+		doc[fmt.Sprintf("k%d", i)] = map[string]any{"x": "y", "n": float64(i), "l": []any{"a", "b", "c"}}
+	}
+	source := newMessageBytes(nil)
+	source.SetStructured(doc)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		local := source.ShallowCopy()
+		for j := range 10 {
+			v, err := local.AsStructuredMut()
+			if err != nil {
+				b.Fatal(err)
+			}
+			v.(map[string]any)["k0"] = float64(j)
+		}
+	}
 }

@@ -32,6 +32,7 @@ All notable changes to this project will be documented in this file.
  - An output's `batching.period` now restarts after every flush. A flush on `count` or `byte_size` used to leave the previous period deadline armed, so it fired early and sent a small partial batch
  - Processor and output spans of failed messages now set the span status to `Error`, so tracing backends such as Jaeger and Grafana Tempo show them as errors @piratecarrot
  - Changes made to a message after it was copied no longer show up in the copy, which made a `branch` `result_map` read back its own writes instead of the branch result @weird-oecophylla
+ - Changing a copied message several times no longer clones its whole content on every change @weird-oecophylla
 
 ## 1.23.0 - 2026-11-16
 
