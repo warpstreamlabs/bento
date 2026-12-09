@@ -19,6 +19,7 @@ All notable changes to this project will be documented in this file.
  - `mqtt` input no longer leaves a connection open each time it reconnects after a failed subscription, such as one with an invalid topic filter (`a/#/b`) or a `qos` above 2 @triswell
  - `fallback` output no longer panics with `send on closed channel` when an output fails a batch while the stream is shutting down @weird-oecophylla
  - `schema_registry_encode` no longer copies the whole batch for every message when resolving the subject @weichong-allium
+ - Changes made to a message after it was copied no longer show up in the copy, which made a `branch` `result_map` read back its own writes instead of the branch result @weird-oecophylla
 
 ## 1.23.0 - 2026-11-16
 

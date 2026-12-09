@@ -111,3 +111,70 @@ func TestSetNil(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, v)
 }
+
+func setField(t *testing.T, d *messageData, value string) {
+	t.Helper()
+	v, err := d.AsStructuredMut()
+	require.NoError(t, err)
+	v.(map[string]any)["a"] = value
+}
+
+func getField(t *testing.T, d *messageData) any {
+	t.Helper()
+	v, err := d.AsStructured()
+	require.NoError(t, err)
+	return v.(map[string]any)["a"]
+}
+
+// A shallow copy must not observe mutations made to its source after the copy
+// was taken, whatever the source's own history.
+func TestShallowCopyIsolatedFromSourceMutations(t *testing.T) {
+	t.Run("structured decoded from bytes", func(t *testing.T) {
+		source := newMessageBytes([]byte(`{"a":"x"}`))
+		setField(t, source, "x1")
+
+		local := source.ShallowCopy()
+		setField(t, source, "x2")
+
+		assert.Equal(t, "x1", getField(t, local))
+		assert.Equal(t, "x2", getField(t, source))
+	})
+
+	t.Run("structured set as mutable", func(t *testing.T) {
+		source := newMessageBytes(nil)
+		source.SetStructuredMut(map[string]any{"a": "x"})
+
+		local := source.ShallowCopy()
+		setField(t, source, "x2")
+
+		assert.Equal(t, "x", getField(t, local))
+		assert.Equal(t, "x2", getField(t, source))
+	})
+
+	t.Run("metadata set on the source", func(t *testing.T) {
+		source := newMessageBytes(nil)
+		source.MetaSetMut("k", "1")
+
+		local := source.ShallowCopy()
+		source.MetaSetMut("k", "2")
+
+		v, _ := local.MetaGetMut("k")
+		assert.Equal(t, "1", v)
+		v, _ = source.MetaGetMut("k")
+		assert.Equal(t, "2", v)
+	})
+
+	t.Run("metadata deleted on the source", func(t *testing.T) {
+		source := newMessageBytes(nil)
+		source.MetaSetMut("k", "1")
+
+		local := source.ShallowCopy()
+		source.MetaDelete("k")
+
+		v, exists := local.MetaGetMut("k")
+		assert.True(t, exists)
+		assert.Equal(t, "1", v)
+		_, exists = source.MetaGetMut("k")
+		assert.False(t, exists)
+	})
+}
