@@ -19,6 +19,7 @@ All notable changes to this project will be documented in this file.
  - `mqtt` input no longer leaves a connection open each time it reconnects after a failed subscription, such as one with an invalid topic filter (`a/#/b`) or a `qos` above 2 @triswell
  - `fallback` output no longer panics with `send on closed channel` when an output fails a batch while the stream is shutting down @weird-oecophylla
  - `schema_registry_encode` no longer copies the whole batch for every message when resolving the subject @weichong-allium
+ - `kafka_franz` input no longer reconnects in a tight loop on non-retriable poll errors such as `TOPIC_AUTHORIZATION_FAILED`, it backs off instead and keeps consuming the other topics @peters5
 
 ## 1.23.0 - 2026-11-16
 
