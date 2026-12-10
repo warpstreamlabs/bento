@@ -47,6 +47,7 @@ const (
 	hsiFieldWSRateLimitMessage      = "ws_rate_limit_message"
 	hsiFieldAllowedVerbs            = "allowed_verbs"
 	hsiFieldTimeout                 = "timeout"
+	hsiFieldMaxBodySize             = "max_body_size"
 	hsiFieldRateLimit               = "rate_limit"
 	hsiFieldCertFile                = "cert_file"
 	hsiFieldKeyFile                 = "key_file"
@@ -70,6 +71,7 @@ type hsiConfig struct {
 	WSRateLimitMessage string
 	AllowedVerbs       map[string]struct{}
 	Timeout            time.Duration
+	MaxBodySize        int
 	RateLimit          string
 	CertFile           string
 	KeyFile            string
@@ -115,6 +117,13 @@ func hsiConfigFromParsed(pConf *service.ParsedConfig) (conf hsiConfig, err error
 		}
 	}
 	if conf.Timeout, err = pConf.FieldDuration(hsiFieldTimeout); err != nil {
+		return
+	}
+	if conf.MaxBodySize, err = pConf.FieldInt(hsiFieldMaxBodySize); err != nil {
+		return
+	}
+	if conf.MaxBodySize < 0 {
+		err = fmt.Errorf("field '%v' must not be negative, got %v", hsiFieldMaxBodySize, conf.MaxBodySize)
 		return
 	}
 	if conf.RateLimit, err = pConf.FieldString(hsiFieldRateLimit); err != nil {
@@ -261,6 +270,10 @@ You can access these metadata fields using [function interpolation](/docs/config
 			service.NewDurationField(hsiFieldTimeout).
 				Description("Timeout for requests. If a consumed messages takes longer than this to be delivered the connection is closed, but the message may still be delivered.").
 				Default("5s"),
+			service.NewIntField(hsiFieldMaxBodySize).
+				Description("The maximum size in bytes of a request body, or of a websocket message. Requests with a larger body are rejected with a `413 Request Entity Too Large` status without reading the remainder of the body, and larger websocket messages close the connection. For multipart requests the limit applies to the whole body. A value of `0` means there is no limit.").
+				Advanced().
+				Default(0),
 			service.NewStringField(hsiFieldRateLimit).
 				Description("An optional [rate limit](/docs/components/rate_limits/about) to throttle requests by.").
 				Default(""),
@@ -454,8 +467,12 @@ func newHTTPServerInput(conf hsiConfig, mgr bundle.NewManagement) (input.Streame
 
 //------------------------------------------------------------------------------
 
-func (h *httpServerInput) extractMessageFromRequest(r *http.Request) (message.Batch, error) {
+func (h *httpServerInput) extractMessageFromRequest(w http.ResponseWriter, r *http.Request) (message.Batch, error) {
 	msg := message.QuickBatch(nil)
+
+	if h.conf.MaxBodySize > 0 {
+		r.Body = http.MaxBytesReader(w, r.Body, int64(h.conf.MaxBodySize))
+	}
 
 	contentType := r.Header.Get("Content-Type")
 	if contentType == "" {
@@ -596,8 +613,14 @@ func (h *httpServerInput) postHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	msg, err := h.extractMessageFromRequest(r)
+	msg, err := h.extractMessageFromRequest(w, r)
 	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+			h.log.Warn("Request body exceeds the limit of %v bytes\n", maxBytesErr.Limit)
+			return
+		}
 		http.Error(w, "Bad request", http.StatusBadRequest)
 		h.log.Warn("Request read failed: %v\n", err)
 		return
@@ -772,6 +795,10 @@ func (h *httpServerInput) wsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer ws.Close()
+
+	if h.conf.MaxBodySize > 0 {
+		ws.SetReadLimit(int64(h.conf.MaxBodySize))
+	}
 
 	resChan := make(chan error, 1)
 	throt := throttle.New(throttle.OptCloseChan(h.shutSig.SoftStopChan()))

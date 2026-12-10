@@ -1411,3 +1411,147 @@ http_server:
 	assert.Equal(t, "200 OK", resp.Status)
 	assert.Equal(t, "foo", resp.Header.Get("Access-Control-Allow-Origin"))
 }
+
+func TestHTTPServerMaxBodySize(t *testing.T) {
+	tCtx, done := context.WithTimeout(context.Background(), time.Minute)
+	defer done()
+
+	t.Parallel()
+
+	reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
+	mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
+	require.NoError(t, err)
+
+	conf := parseYAMLInputConf(t, `
+http_server:
+  path: /testpost
+  max_body_size: 10
+`)
+
+	h, err := mgr.NewInput(conf)
+	require.NoError(t, err)
+
+	server := httptest.NewServer(reg.mut)
+	defer server.Close()
+
+	// A body that exceeds the limit is rejected and never reaches the pipeline.
+	res, err := http.Post(server.URL+"/testpost", "application/octet-stream", bytes.NewBufferString("this body is too large"))
+	require.NoError(t, err)
+	_ = res.Body.Close()
+	assert.Equal(t, http.StatusRequestEntityTooLarge, res.StatusCode)
+
+	// A multipart body is limited as a whole.
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for _, content := range []string{"part one", "part two"} {
+		pw, err := mw.CreatePart(textproto.MIMEHeader{})
+		require.NoError(t, err)
+		_, err = pw.Write([]byte(content))
+		require.NoError(t, err)
+	}
+	require.NoError(t, mw.Close())
+	res, err = http.Post(server.URL+"/testpost", mw.FormDataContentType(), &buf)
+	require.NoError(t, err)
+	_ = res.Body.Close()
+	assert.Equal(t, http.StatusRequestEntityTooLarge, res.StatusCode)
+
+	// A body within the limit is still delivered, including one of exactly the limit.
+	for _, body := range []string{"small", "0123456789"} {
+		resChan := make(chan int, 1)
+		go func() {
+			res, err := http.Post(server.URL+"/testpost", "application/octet-stream", bytes.NewBufferString(body))
+			if err != nil {
+				t.Error(err)
+				resChan <- 0
+				return
+			}
+			_ = res.Body.Close()
+			resChan <- res.StatusCode
+		}()
+
+		select {
+		case ts := <-h.TransactionChan():
+			assert.Equal(t, body, string(ts.Payload.Get(0).AsBytes()))
+			require.NoError(t, ts.Ack(tCtx, nil))
+		case <-time.After(time.Second * 5):
+			t.Fatal("Timed out waiting for message")
+		}
+		assert.Equal(t, http.StatusOK, <-resChan)
+	}
+
+	h.TriggerStopConsuming()
+	require.NoError(t, h.WaitForClose(tCtx))
+}
+
+func TestHTTPServerMaxBodySizeNegative(t *testing.T) {
+	t.Parallel()
+
+	mgr, err := manager.New(manager.ResourceConfig{})
+	require.NoError(t, err)
+
+	conf := parseYAMLInputConf(t, `
+http_server:
+  path: /testpost
+  max_body_size: -1
+`)
+
+	_, err = mgr.NewInput(conf)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "max_body_size")
+}
+
+func TestHTTPServerWebsocketsMaxBodySize(t *testing.T) {
+	tCtx, done := context.WithTimeout(context.Background(), time.Minute)
+	defer done()
+
+	t.Parallel()
+
+	reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
+	mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
+	require.NoError(t, err)
+
+	conf := parseYAMLInputConf(t, `
+http_server:
+  ws_path: /testws
+  max_body_size: 10
+`)
+
+	h, err := mgr.NewInput(conf)
+	require.NoError(t, err)
+
+	server := httptest.NewServer(reg.mut)
+	defer server.Close()
+
+	purl, err := url.Parse(server.URL + "/testws")
+	require.NoError(t, err)
+	purl.Scheme = "ws"
+
+	client, _, err := websocket.DefaultDialer.Dial(purl.String(), http.Header{})
+	require.NoError(t, err)
+	defer client.Close()
+
+	// A message within the limit is delivered.
+	require.NoError(t, client.WriteMessage(websocket.BinaryMessage, []byte("small")))
+	select {
+	case ts := <-h.TransactionChan():
+		assert.Equal(t, "small", string(ts.Payload.Get(0).AsBytes()))
+		require.NoError(t, ts.Ack(tCtx, nil))
+	case <-time.After(time.Second * 5):
+		t.Fatal("Timed out waiting for message")
+	}
+
+	// A message over the limit closes the connection and is not delivered.
+	require.NoError(t, client.WriteMessage(websocket.BinaryMessage, []byte("this message is too large")))
+	select {
+	case <-h.TransactionChan():
+		t.Fatal("Oversized message must not be delivered")
+	case <-time.After(time.Millisecond * 200):
+	}
+	_, _, err = client.ReadMessage()
+	var closeErr *websocket.CloseError
+	require.ErrorAs(t, err, &closeErr)
+	assert.Equal(t, websocket.CloseMessageTooBig, closeErr.Code)
+
+	h.TriggerStopConsuming()
+	require.NoError(t, h.WaitForClose(tCtx))
+}

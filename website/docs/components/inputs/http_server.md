@@ -55,6 +55,7 @@ input:
     allowed_verbs:
       - POST
     timeout: 5s
+    max_body_size: 0
     rate_limit: ""
     cert_file: ""
     key_file: ""
@@ -272,6 +273,14 @@ Timeout for requests. If a consumed messages takes longer than this to be delive
 
 Type: `string`  
 Default: `"5s"`  
+
+### `max_body_size`
+
+The maximum size in bytes of a request body, or of a websocket message. Requests with a larger body are rejected with a `413 Request Entity Too Large` status without reading the remainder of the body, and larger websocket messages close the connection. For multipart requests the limit applies to the whole body. A value of `0` means there is no limit.
+
+
+Type: `int`  
+Default: `0`  
 
 ### `rate_limit`
 
