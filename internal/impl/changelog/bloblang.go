@@ -1,6 +1,8 @@
 package changelog
 
 import (
+	"fmt"
+
 	"github.com/mitchellh/mapstructure"
 	"github.com/r3labs/diff/v3"
 	"go.uber.org/multierr"
@@ -63,7 +65,10 @@ func init() {
 				return nil, nil
 			}
 
-			pl := diff.Patch(cl, &v)
+			pl, err := safePatch(cl, &v)
+			if err != nil {
+				return nil, err
+			}
 
 			if pl.HasErrors() {
 				var e error
@@ -83,4 +88,18 @@ func init() {
 	}); err != nil {
 		panic(err)
 	}
+}
+
+// safePatch applies a changelog to target, converting any panic raised by the
+// underlying reflection based patcher into an error. The patcher panics when it
+// tries to grow a slice held within an interface value (e.g. an array inside a
+// structured message), which would otherwise crash the whole process.
+func safePatch(cl diff.Changelog, target any) (pl diff.PatchLog, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("failed to apply changelog: %v", r)
+		}
+	}()
+	pl = diff.Patch(cl, target)
+	return
 }
