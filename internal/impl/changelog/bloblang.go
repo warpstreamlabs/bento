@@ -25,7 +25,7 @@ func init() {
 			if v == nil {
 				return nil, nil
 			}
-			cl, err := diff.Diff(v, other)
+			cl, err := diff.Diff(v, other, diff.AllowTypeMismatch(true))
 			if err != nil {
 				return nil, err
 			}
