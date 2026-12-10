@@ -95,6 +95,22 @@ func Test_Diff__shouldReturnDiff(t *testing.T) {
 		},
 
 		{
+			"should detect change of type",
+			map[string]any{"summary": 1},
+			map[string]any{"summary": "1"},
+			[]map[string]any{
+				{"Type": "update", "Path": []string{"summary"}, "From": 1, "To": "1"},
+			},
+		},
+		{
+			"should detect change from array to string",
+			map[string]any{"summary": []any{"a"}},
+			map[string]any{"summary": "a"},
+			[]map[string]any{
+				{"Type": "update", "Path": []string{"summary"}, "From": []any{"a"}, "To": "a"},
+			},
+		},
+		{
 			"should detect removal",
 			map[string]any{"summary": "a"},
 			nil,
