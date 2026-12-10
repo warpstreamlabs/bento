@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cenkalti/backoff/v4"
 	"github.com/dustin/go-humanize"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -851,11 +852,16 @@ func (f *franzKafkaReader) isRetriableError(err error) bool {
 	// The temporary solution here is to add a flag `reconnect_on_unknown_topic_or_partition`
 	// so that if it's set and an unknown topic error is received, Bento forces a reconnect
 	// so that it can pick up the newly created topic.
-	isUnknownTopicErr := err == kerr.UnknownTopicOrPartition || err == kerr.UnknownTopicID
-	if isUnknownTopicErr && f.reconnectOnUnknownTopic {
+	if f.isUnknownTopicReconnect(err) {
 		return false
 	}
 	return kerr.IsRetriable(err)
+}
+
+// Whether err is an unknown topic error that reconnect_on_unknown_topic_or_partition asks to reconnect on.
+func (f *franzKafkaReader) isUnknownTopicReconnect(err error) bool {
+	isUnknownTopicErr := err == kerr.UnknownTopicOrPartition || err == kerr.UnknownTopicID
+	return isUnknownTopicErr && f.reconnectOnUnknownTopic
 }
 
 //------------------------------------------------------------------------------
@@ -950,6 +956,11 @@ func (f *franzKafkaReader) Connect(ctx context.Context) error {
 		return err
 	}
 
+	connErrBackOff := backoff.NewExponentialBackOff()
+	connErrBackOff.InitialInterval = time.Millisecond * 100
+	connErrBackOff.MaxInterval = time.Second
+	connErrBackOff.MaxElapsedTime = 0
+
 	go func() {
 		defer func() {
 			cl.Close()
@@ -976,9 +987,14 @@ func (f *franzKafkaReader) Connect(ctx context.Context) error {
 			pollDone()
 
 			if errs := fetches.Errors(); len(errs) > 0 {
-				// Any non-temporal error sets this true and we close the client
-				// forcing a reconnect.
-				nonTemporalErr := false
+				// Non-temporal errors such as TOPIC_AUTHORIZATION_FAILED are reported
+				// again on every metadata refresh, and the client recovers on its own
+				// once the cause is gone. So back off instead of closing the client:
+				// Connect would succeed right away (kgo.NewClient doesn't contact the
+				// broker), so the reconnect backoff would never apply and the input
+				// would reconnect in a tight loop.
+				// reconnect_on_unknown_topic_or_partition still forces a reconnect.
+				nonTemporalErr, reconnect := false, false
 
 				for _, err := range errs {
 					if f.isRetriableError(err.Err) {
@@ -986,16 +1002,29 @@ func (f *franzKafkaReader) Connect(ctx context.Context) error {
 					}
 
 					nonTemporalErr = true
+					if f.isUnknownTopicReconnect(err.Err) {
+						reconnect = true
+					}
 
 					if !errors.Is(err.Err, kgo.ErrClientClosed) {
 						f.log.Errorf("Kafka poll error on topic %v, partition %v: %v", err.Topic, err.Partition, err.Err)
 					}
 				}
 
-				if nonTemporalErr {
+				if reconnect {
 					cl.Close()
 					return
 				}
+
+				if nonTemporalErr && fetches.Empty() {
+					select {
+					case <-time.After(connErrBackOff.NextBackOff()):
+					case <-closeCtx.Done():
+						return
+					}
+				}
+			} else {
+				connErrBackOff.Reset()
 			}
 			if closeCtx.Err() != nil {
 				return

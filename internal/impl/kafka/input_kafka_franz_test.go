@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,7 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kfake"
 	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
 
 	"github.com/warpstreamlabs/bento/public/service"
 	"github.com/warpstreamlabs/bento/public/service/integration"
@@ -162,6 +165,100 @@ batching:
 			require.Equal(t, testCase.reconnectReaderExpected, reconnectReader.isRetriableError(testCase.err))
 			require.Equal(t, testCase.disableReconnectReaderExpected, defaultReader.isRetriableError(testCase.err))
 		})
+	}
+}
+
+// A non-retriable fetch error (here TOPIC_AUTHORIZATION_FAILED, as with a missing ACL) must not make the
+// input reconnect in a tight loop: every reconnect is a new client (DNS, TLS handshake, metadata request),
+// and Connect always succeeds, so Bento's connect backoff never applies. The input must back off instead,
+// and pick the topic up once the error is gone.
+func TestInputKafkaFranzBacksOffOnNonRetriableError(t *testing.T) {
+	ctx := t.Context()
+
+	cluster, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, "foo"))
+	require.NoError(t, err)
+	t.Cleanup(cluster.Close)
+	seed := cluster.ListenAddrs()[0]
+
+	producer, err := kgo.NewClient(kgo.SeedBrokers(seed), kgo.DefaultProduceTopic("foo"))
+	require.NoError(t, err)
+	t.Cleanup(producer.Close)
+	meta, err := kadm.NewClient(producer).BrokerMetadata(ctx)
+	require.NoError(t, err)
+
+	// While denied, answer every metadata request for a topic like a broker whose ACLs don't allow it.
+	var denied atomic.Bool
+	denied.Store(true)
+	var metadataRequests atomic.Int64
+	cluster.ControlKey(int16(kmsg.Metadata), func(kreq kmsg.Request) (kmsg.Response, error, bool) {
+		cluster.KeepControl()
+		req := kreq.(*kmsg.MetadataRequest)
+		if !denied.Load() || len(req.Topics) == 0 {
+			return nil, nil, false
+		}
+		metadataRequests.Add(1)
+		resp := req.ResponseKind().(*kmsg.MetadataResponse)
+		for _, b := range meta.Brokers {
+			rb := kmsg.NewMetadataResponseBroker()
+			rb.NodeID, rb.Host, rb.Port, rb.Rack = b.NodeID, b.Host, b.Port, b.Rack
+			resp.Brokers = append(resp.Brokers, rb)
+		}
+		resp.ControllerID = meta.Controller
+		for _, rt := range req.Topics {
+			st := kmsg.NewMetadataResponseTopic()
+			st.Topic = rt.Topic
+			st.ErrorCode = kerr.TopicAuthorizationFailed.Code
+			resp.Topics = append(resp.Topics, st)
+		}
+		return resp, nil, true
+	})
+
+	builder := service.NewStreamBuilder()
+	require.NoError(t, builder.SetLoggerYAML(`level: off`))
+	require.NoError(t, builder.AddInputYAML(fmt.Sprintf(`
+kafka_franz:
+  seed_brokers: [ %s ]
+  topics: [ foo ]
+  consumer_group: test-group
+  start_from_oldest: true
+`, seed)))
+	received := make(chan string, 10)
+	require.NoError(t, builder.AddConsumerFunc(func(_ context.Context, m *service.Message) error {
+		b, err := m.AsBytes()
+		if err != nil {
+			return err
+		}
+		received <- string(b)
+		return nil
+	}))
+	stream, err := builder.Build()
+	require.NoError(t, err)
+	go func() {
+		if err := stream.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			assert.NoError(t, err)
+		}
+	}()
+	t.Cleanup(func() {
+		stopCtx, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		_ = stream.Stop(stopCtx)
+	})
+
+	time.Sleep(time.Second)
+	// Without the backoff this is several thousand requests in 1s.
+	requests := metadataRequests.Load()
+	t.Logf("metadata requests in 1s while the topic is denied: %d", requests)
+	require.Positive(t, requests, "the denied topic was never requested")
+	assert.Less(t, requests, int64(50), "metadata requests while the topic is denied")
+
+	// The ACL appears: the same input must now consume the topic.
+	denied.Store(false)
+	require.NoError(t, producer.ProduceSync(ctx, &kgo.Record{Value: []byte("after the ACL")}).FirstErr())
+	select {
+	case v := <-received:
+		assert.Equal(t, "after the ACL", v)
+	case <-time.After(30 * time.Second):
+		t.Fatal("no record consumed after the topic became accessible")
 	}
 }
 
