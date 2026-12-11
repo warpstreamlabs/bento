@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased - TBD
 
+### Added
+
+ - `http_server` input field `max_body_size` rejects HTTP request bodies over the given size with a `413` response before they are read into memory, and closes websocket connections that send a larger payload @janpaepke
+
 ### Changed
 
  - upgrade `opensearch-go` from `v4.5.0` to `v5.2.1` @pcbeingused333
