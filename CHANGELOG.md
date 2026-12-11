@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased - TBD
 
+### Added
+
+ - `json_schema_v2` processor, which validates against JSON Schema drafts 4 to 2020-12; the `json_schema` processor skips the keywords of drafts 2019-09 and 2020-12 @slachiewicz
+
 ### Changed
 
  - upgrade `opensearch-go` from `v4.5.0` to `v5.2.1` @pcbeingused333

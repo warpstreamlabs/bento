@@ -146,6 +146,7 @@ require (
 	github.com/rickb777/period v1.0.7
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/s2-streamstore/s2-sdk-go v0.13.3
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/segmentio/ksuid v1.0.4
 	github.com/sijms/go-ora/v2 v2.8.22
 	github.com/sirupsen/logrus v1.9.4
