@@ -49,6 +49,7 @@ func gcpBigQueryCSVConfigFromParsed(conf *service.ParsedConfig) (csvconf gcpBigQ
 
 type gcpBigQueryOutputConfig struct {
 	ProjectID           string
+	JobProjectID        string
 	DatasetID           string
 	TableID             *service.InterpolatedString
 	Endpoint            string
@@ -73,6 +74,7 @@ func gcpBigQueryOutputConfigFromParsed(conf *service.ParsedConfig) (gconf gcpBig
 	if gconf.ProjectID == "" {
 		gconf.ProjectID = bigquery.DetectProjectID
 	}
+	gconf.JobProjectID, _ = conf.FieldString("job_project")
 	if gconf.DatasetID, err = conf.FieldString("dataset"); err != nil {
 		return
 	}
@@ -162,6 +164,7 @@ The same is true for the CSV format.
 
 For the CSV format when the field ` + "`csv.header`" + ` is specified a header row will be inserted as the first line of each message batch. If this field is not provided then the first message of each message batch must include a header line.` + service.OutputPerformanceDocs(true, true)).
 		Field(service.NewStringField("project").Description("The project ID of the dataset to insert data to. If not set, it will be inferred from the credentials or read from the GOOGLE_CLOUD_PROJECT environment variable.").Default("")).
+		Field(service.NewStringField("job_project").Description("The project ID in which load jobs are created and billed, allowing the jobs to run under a different project's slot reservation than the one holding the dataset. If not set, jobs are created in `project`.").Advanced().Optional().Default("")).
 		Field(service.NewStringField("dataset").Description("The BigQuery Dataset ID.")).
 		Field(service.NewInterpolatedStringField("table").Description(`:::caution Interpolation of Message Batches
 It is assumed that the first message in the batch will resolve the bloblang query and that string will be used for all messages in the batch.
@@ -253,8 +256,9 @@ type gcpBigQueryOutput struct {
 	conf      gcpBigQueryOutputConfig
 	clientURL gcpBQClientURL
 
-	client  *bigquery.Client
-	connMut sync.RWMutex
+	client         *bigquery.Client
+	datasetProject string // datasetProject is the project holding the dataset
+	connMut        sync.RWMutex
 
 	fieldDelimiterBytes []byte
 	csvHeaderBytes      []byte
@@ -321,6 +325,7 @@ func (g *gcpBigQueryOutput) Connect(ctx context.Context) (err error) {
 	if g.conf.Endpoint != "" {
 		opts = append(opts, option.WithoutAuthentication(), option.WithEndpoint(g.conf.Endpoint))
 	}
+	// The client detects the project from the credentials when it is not set.
 	if client, err = g.clientURL.NewClient(context.Background(), g.conf.ProjectID, opts...); err != nil {
 		err = fmt.Errorf("error creating big query client: %w", err)
 		return
@@ -331,7 +336,20 @@ func (g *gcpBigQueryOutput) Connect(ctx context.Context) (err error) {
 		}
 	}()
 
-	dataset := client.DatasetInProject(client.Project(), g.conf.DatasetID)
+	datasetProject := client.Project()
+	if g.conf.JobProjectID != "" {
+		// Load jobs are created in the client's project, so they need a client in
+		// job_project. The dataset is still referenced in datasetProject.
+		var jobClient *bigquery.Client
+		if jobClient, err = g.clientURL.NewClient(context.Background(), g.conf.JobProjectID, opts...); err != nil {
+			err = fmt.Errorf("error creating big query client: %w", err)
+			return
+		}
+		_ = client.Close()
+		client = jobClient
+	}
+
+	dataset := client.DatasetInProject(datasetProject, g.conf.DatasetID)
 	if _, err = dataset.Metadata(ctx); err != nil {
 		if hasStatusCode(err, http.StatusNotFound) {
 			err = fmt.Errorf("dataset does not exist: %v", g.conf.DatasetID)
@@ -359,6 +377,7 @@ func (g *gcpBigQueryOutput) Connect(ctx context.Context) (err error) {
 	}
 
 	g.client = client
+	g.datasetProject = datasetProject
 	return nil
 }
 
@@ -417,7 +436,7 @@ func (g *gcpBigQueryOutput) WriteBatch(ctx context.Context, batch service.Messag
 }
 
 func (g *gcpBigQueryOutput) createTableLoader(data *[]byte) *bigquery.Loader {
-	table := g.client.DatasetInProject(g.client.Project(), g.conf.DatasetID).Table(g.conf.tableString)
+	table := g.client.DatasetInProject(g.datasetProject, g.conf.DatasetID).Table(g.conf.tableString)
 
 	source := bigquery.NewReaderSource(bytes.NewReader(*data))
 	source.SourceFormat = bigquery.DataFormat(g.conf.Format)
