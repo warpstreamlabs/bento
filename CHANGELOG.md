@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+ - `http_server` input field `max_body_size` limits the size of request bodies and websocket messages, answering `413` to oversized requests
  - `gcp_bigquery` output field `job_project`, to create load jobs in a different project from the one holding the dataset, for example to use another project's slot reservation @Shareed2k
 
 ### Changed
