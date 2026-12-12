@@ -492,31 +492,6 @@ func (h *httpServerInput) extractMessageFromRequest(r *http.Request) (message.Ba
 	}
 
 	_ = msg.Iter(func(i int, p *message.Part) error {
-		p.MetaSetMut("http_server_user_agent", r.UserAgent())
-		p.MetaSetMut("http_server_request_path", r.URL.Path)
-		p.MetaSetMut("http_server_verb", r.Method)
-		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-			p.MetaSetMut("http_server_remote_ip", host)
-		}
-
-		if r.TLS != nil {
-			var tlsVersion string
-			switch r.TLS.Version {
-			case tls.VersionTLS10:
-				tlsVersion = "TLSv1.0"
-			case tls.VersionTLS11:
-				tlsVersion = "TLSv1.1"
-			case tls.VersionTLS12:
-				tlsVersion = "TLSv1.2"
-			case tls.VersionTLS13:
-				tlsVersion = "TLSv1.3"
-			}
-			p.MetaSetMut("http_server_tls_version", tlsVersion)
-			if len(r.TLS.VerifiedChains) > 0 && len(r.TLS.VerifiedChains[0]) > 0 {
-				p.MetaSetMut("http_server_tls_subject", r.TLS.VerifiedChains[0][0].Subject.String())
-			}
-			p.MetaSetMut("http_server_tls_cipher_suite", tls.CipherSuiteName(r.TLS.CipherSuite))
-		}
 		for k, v := range r.Header {
 			if len(v) > 0 {
 				if h.conf.PrefixMetadataKeys {
@@ -545,6 +520,31 @@ func (h *httpServerInput) extractMessageFromRequest(r *http.Request) (message.Ba
 				k = "cookie_" + k
 			}
 			p.MetaSetMut(k, c.Value)
+		}
+		p.MetaSetMut("http_server_user_agent", r.UserAgent())
+		p.MetaSetMut("http_server_request_path", r.URL.Path)
+		p.MetaSetMut("http_server_verb", r.Method)
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			p.MetaSetMut("http_server_remote_ip", host)
+		}
+
+		if r.TLS != nil {
+			var tlsVersion string
+			switch r.TLS.Version {
+			case tls.VersionTLS10:
+				tlsVersion = "TLSv1.0"
+			case tls.VersionTLS11:
+				tlsVersion = "TLSv1.1"
+			case tls.VersionTLS12:
+				tlsVersion = "TLSv1.2"
+			case tls.VersionTLS13:
+				tlsVersion = "TLSv1.3"
+			}
+			p.MetaSetMut("http_server_tls_version", tlsVersion)
+			if len(r.TLS.VerifiedChains) > 0 && len(r.TLS.VerifiedChains[0]) > 0 {
+				p.MetaSetMut("http_server_tls_subject", r.TLS.VerifiedChains[0][0].Subject.String())
+			}
+			p.MetaSetMut("http_server_tls_cipher_suite", tls.CipherSuiteName(r.TLS.CipherSuite))
 		}
 		return nil
 	})
