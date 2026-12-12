@@ -382,6 +382,20 @@ func (a *amazonS3Writer) WriteBatch(wctx context.Context, msg service.MessageBat
 	ctx, cancel := context.WithTimeout(wctx, a.conf.Timeout)
 	defer cancel()
 
+	contentEncodingExec := msg.InterpolationExecutor(a.conf.ContentEncoding)
+	cacheControlExec := msg.InterpolationExecutor(a.conf.CacheControl)
+	contentDispositionExec := msg.InterpolationExecutor(a.conf.ContentDisposition)
+	contentLanguageExec := msg.InterpolationExecutor(a.conf.ContentLanguage)
+	websiteRedirectLocationExec := msg.InterpolationExecutor(a.conf.WebsiteRedirectLocation)
+	bucketExec := msg.InterpolationExecutor(a.conf.Bucket)
+	pathExec := msg.InterpolationExecutor(a.conf.Path)
+	contentTypeExec := msg.InterpolationExecutor(a.conf.ContentType)
+	storageClassExec := msg.InterpolationExecutor(a.conf.StorageClass)
+	tagExecs := make([]*service.MessageBatchInterpolationExecutor, len(a.conf.Tags))
+	for j, pair := range a.conf.Tags {
+		tagExecs[j] = msg.InterpolationExecutor(pair.value)
+	}
+
 	return msg.WalkWithBatchedErrors(func(i int, m *service.Message) error {
 		metadata := map[string]string{}
 		_ = a.conf.Metadata.WalkMut(m, func(k string, v any) error {
@@ -390,7 +404,7 @@ func (a *amazonS3Writer) WriteBatch(wctx context.Context, msg service.MessageBat
 		})
 
 		var contentEncoding *string
-		ce, err := msg.TryInterpolatedString(i, a.conf.ContentEncoding)
+		ce, err := contentEncodingExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("content encoding interpolation: %w", err)
 		}
@@ -398,50 +412,50 @@ func (a *amazonS3Writer) WriteBatch(wctx context.Context, msg service.MessageBat
 			contentEncoding = aws.String(ce)
 		}
 		var cacheControl *string
-		if ce, err = msg.TryInterpolatedString(i, a.conf.CacheControl); err != nil {
+		if ce, err = cacheControlExec.TryString(i); err != nil {
 			return fmt.Errorf("cache control interpolation: %w", err)
 		}
 		if ce != "" {
 			cacheControl = aws.String(ce)
 		}
 		var contentDisposition *string
-		if ce, err = msg.TryInterpolatedString(i, a.conf.ContentDisposition); err != nil {
+		if ce, err = contentDispositionExec.TryString(i); err != nil {
 			return fmt.Errorf("content disposition interpolation: %w", err)
 		}
 		if ce != "" {
 			contentDisposition = aws.String(ce)
 		}
 		var contentLanguage *string
-		if ce, err = msg.TryInterpolatedString(i, a.conf.ContentLanguage); err != nil {
+		if ce, err = contentLanguageExec.TryString(i); err != nil {
 			return fmt.Errorf("content language interpolation: %w", err)
 		}
 		if ce != "" {
 			contentLanguage = aws.String(ce)
 		}
 		var websiteRedirectLocation *string
-		if ce, err = msg.TryInterpolatedString(i, a.conf.WebsiteRedirectLocation); err != nil {
+		if ce, err = websiteRedirectLocationExec.TryString(i); err != nil {
 			return fmt.Errorf("website redirect location interpolation: %w", err)
 		}
 		if ce != "" {
 			websiteRedirectLocation = aws.String(ce)
 		}
 
-		bucket, err := msg.TryInterpolatedString(i, a.conf.Bucket)
+		bucket, err := bucketExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("bucket interpolation: %w", err)
 		}
 
-		key, err := msg.TryInterpolatedString(i, a.conf.Path)
+		key, err := pathExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("key interpolation: %w", err)
 		}
 
-		contentType, err := msg.TryInterpolatedString(i, a.conf.ContentType)
+		contentType, err := contentTypeExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("content type interpolation: %w", err)
 		}
 
-		storageClass, err := msg.TryInterpolatedString(i, a.conf.StorageClass)
+		storageClass, err := storageClassExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("storage class interpolation: %w", err)
 		}
@@ -469,7 +483,7 @@ func (a *amazonS3Writer) WriteBatch(wctx context.Context, msg service.MessageBat
 		if len(a.conf.Tags) > 0 {
 			tags := make([]string, len(a.conf.Tags))
 			for j, pair := range a.conf.Tags {
-				tagStr, err := msg.TryInterpolatedString(i, pair.value)
+				tagStr, err := tagExecs[j].TryString(i)
 				if err != nil {
 					return fmt.Errorf("tag %v interpolation: %w", pair.key, err)
 				}

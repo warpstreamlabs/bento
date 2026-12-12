@@ -122,10 +122,12 @@ func (m *outputWriter) WriteBatch(ctx context.Context, batch service.MessageBatc
 
 	writeModelsMap := map[string][]mongo.WriteModel{}
 
+	collectionExec := batch.InterpolationExecutor(collection)
+
 	err := batch.WalkWithBatchedErrors(func(i int, _ *service.Message) error {
 		var err error
 
-		collectionStr, err := batch.TryInterpolatedString(i, collection)
+		collectionStr, err := collectionExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("collection interpolation error: %w", err)
 		}

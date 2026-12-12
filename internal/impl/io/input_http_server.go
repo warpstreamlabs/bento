@@ -698,6 +698,10 @@ func (h *httpServerInput) postHandler(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(payload)
 		} else if plen > 1 {
 			customContentType, customContentTypeExists := h.conf.Response.Headers["content-type"]
+			var contentTypeExec *service.MessageBatchInterpolationExecutor
+			if customContentTypeExists {
+				contentTypeExec = svcBatch.InterpolationExecutor(customContentType)
+			}
 
 			var buf bytes.Buffer
 			writer := multipart.NewWriter(&buf)
@@ -717,7 +721,7 @@ func (h *httpServerInput) postHandler(w http.ResponseWriter, r *http.Request) {
 
 				mimeHeader := textproto.MIMEHeader{}
 				if customContentTypeExists {
-					contentTypeStr, err := svcBatch.TryInterpolatedString(i, customContentType)
+					contentTypeStr, err := contentTypeExec.TryString(i)
 					if err != nil {
 						h.log.Error("Interpolation of content-type header error: %v", err)
 						mimeHeader.Set("Content-Type", http.DetectContentType(payload))

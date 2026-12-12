@@ -405,6 +405,11 @@ func (d *dynamoDBWriter) WriteBatch(ctx context.Context, b service.MessageBatch)
 
 	writeReqs := make([]types.WriteRequest, len(b))
 
+	stringColumnExecs := make(map[string]*service.MessageBatchInterpolationExecutor, len(d.conf.StringColumns))
+	for k, v := range d.conf.StringColumns {
+		stringColumnExecs[k] = b.InterpolationExecutor(v)
+	}
+
 	// Record per-message request construction failures by their original batch
 	// index rather than early-returning. Previously a single construction
 	// failure (e.g. a non-JSON body or a failing delete condition) caused an
@@ -416,7 +421,7 @@ func (d *dynamoDBWriter) WriteBatch(ctx context.Context, b service.MessageBatch)
 	walkErr := b.WalkWithBatchedErrors(func(i int, p *service.Message) error {
 		buildErr := func() error {
 			if d.conf.DeleteConditionExec == nil {
-				return d.addPutRequest(i, &b, writeReqs, p)
+				return d.addPutRequest(i, stringColumnExecs, writeReqs, p)
 			}
 
 			msgWithContext := p.WithContext(ctx)
@@ -437,10 +442,10 @@ func (d *dynamoDBWriter) WriteBatch(ctx context.Context, b service.MessageBatch)
 			}
 
 			if isDelete {
-				return d.addDeleteRequest(i, &b, writeReqs, p)
+				return d.addDeleteRequest(i, stringColumnExecs, writeReqs, p)
 			}
 
-			return d.addPutRequest(i, &b, writeReqs, p)
+			return d.addPutRequest(i, stringColumnExecs, writeReqs, p)
 		}()
 		if buildErr != nil {
 			constructionErrs[i] = buildErr
@@ -613,11 +618,11 @@ func (d *dynamoDBWriter) Close(context.Context) error {
 
 //------------------------------------------------------------------------------
 
-func (d *dynamoDBWriter) addDeleteRequest(i int, b *service.MessageBatch, writeReqs []types.WriteRequest, p *service.Message) error {
+func (d *dynamoDBWriter) addDeleteRequest(i int, stringColumnExecs map[string]*service.MessageBatchInterpolationExecutor, writeReqs []types.WriteRequest, p *service.Message) error {
 
 	key := map[string]types.AttributeValue{}
 
-	exprPK, ok := d.conf.StringColumns[d.conf.PartitionKeyDeleteField]
+	execPK, ok := stringColumnExecs[d.conf.PartitionKeyDeleteField]
 	if !ok {
 		jRoot, err := p.AsStructured()
 		if err != nil {
@@ -629,7 +634,7 @@ func (d *dynamoDBWriter) addDeleteRequest(i int, b *service.MessageBatch, writeR
 		}
 		key[d.conf.PartitionKeyDeleteField] = attr
 	} else {
-		pk, err := b.TryInterpolatedString(i, exprPK)
+		pk, err := execPK.TryString(i)
 		if err != nil {
 			return fmt.Errorf("partition key error: %w", err)
 		}
@@ -638,7 +643,7 @@ func (d *dynamoDBWriter) addDeleteRequest(i int, b *service.MessageBatch, writeR
 
 	if d.conf.SortKeyDeleteField != "" {
 
-		exprSK, ok := d.conf.StringColumns[d.conf.SortKeyDeleteField]
+		execSK, ok := stringColumnExecs[d.conf.SortKeyDeleteField]
 		if !ok {
 			jRoot, err := p.AsStructured()
 			if err != nil {
@@ -650,7 +655,7 @@ func (d *dynamoDBWriter) addDeleteRequest(i int, b *service.MessageBatch, writeR
 			}
 			key[d.conf.SortKeyDeleteField] = attr
 		} else {
-			sk, err := b.TryInterpolatedString(i, exprSK)
+			sk, err := execSK.TryString(i)
 			if err != nil {
 				return fmt.Errorf("sort key error: %w", err)
 			}
@@ -666,15 +671,15 @@ func (d *dynamoDBWriter) addDeleteRequest(i int, b *service.MessageBatch, writeR
 	return nil
 }
 
-func (d *dynamoDBWriter) addPutRequest(i int, b *service.MessageBatch, writeReqs []types.WriteRequest, p *service.Message) error {
+func (d *dynamoDBWriter) addPutRequest(i int, stringColumnExecs map[string]*service.MessageBatchInterpolationExecutor, writeReqs []types.WriteRequest, p *service.Message) error {
 	items := map[string]types.AttributeValue{}
 	if d.ttl != 0 && d.conf.TTLKey != "" {
 		items[d.conf.TTLKey] = &types.AttributeValueMemberN{
 			Value: strconv.FormatInt(time.Now().Add(d.ttl).Unix(), 10),
 		}
 	}
-	for k, v := range d.conf.StringColumns {
-		s, err := b.TryInterpolatedString(i, v)
+	for k, exec := range stringColumnExecs {
+		s, err := exec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("string column %v interpolation error: %w", k, err)
 		}

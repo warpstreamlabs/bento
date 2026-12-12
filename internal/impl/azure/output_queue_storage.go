@@ -101,14 +101,16 @@ func (a *azureQueueStorageWriter) Connect(ctx context.Context) error {
 }
 
 func (a *azureQueueStorageWriter) WriteBatch(ctx context.Context, batch service.MessageBatch) error {
+	queueNameExec := batch.InterpolationExecutor(a.conf.QueueName)
+	ttlExec := batch.InterpolationExecutor(a.conf.TTL)
 	return batch.WalkWithBatchedErrors(func(i int, msg *service.Message) error {
-		queueNameStr, err := batch.TryInterpolatedString(i, a.conf.QueueName)
+		queueNameStr, err := queueNameExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("queue name interpolation error: %w", err)
 		}
 		queue := a.conf.client.NewQueueClient(queueNameStr)
 
-		ttls, err := batch.TryInterpolatedString(i, a.conf.TTL)
+		ttls, err := ttlExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("ttl interpolation error: %w", err)
 		}
