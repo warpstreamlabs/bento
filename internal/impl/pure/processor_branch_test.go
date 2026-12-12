@@ -272,3 +272,43 @@ branch:
 		})
 	}
 }
+
+// The result_map writes into the origin message while reading the branch
+// result. When the branch processors leave a message untouched, the result is
+// a shallow copy of the origin, and must not observe those writes.
+func TestBranchResultMapReadsUnchangedResult(t *testing.T) {
+	conf, err := testutil.ProcessorFromYAML(`
+branch:
+  processors:
+    - noop: {}
+  result_map: |
+    meta k = "overwritten"
+    root.a = "overwritten"
+    root.result_meta = metadata("k")
+    root.result_a = this.a
+`)
+	require.NoError(t, err)
+
+	proc, err := mock.NewManager().NewProcessor(conf)
+	require.NoError(t, err)
+
+	// As it would be after an earlier processor read and tagged it.
+	part := message.NewPart([]byte(`{"a":"original"}`))
+	part.MetaSetMut("k", "original")
+	_, err = part.AsStructured()
+	require.NoError(t, err)
+
+	outMsgs, res := proc.ProcessBatch(context.Background(), message.Batch{part})
+	require.NoError(t, res)
+	require.Len(t, outMsgs, 1)
+	require.Equal(t, 1, outMsgs[0].Len())
+
+	out := outMsgs[0].Get(0)
+	assert.JSONEq(t, `{"a":"overwritten","result_a":"original","result_meta":"original"}`, string(out.AsBytes()))
+	v, _ := out.MetaGetMut("k")
+	assert.Equal(t, "overwritten", v)
+
+	ctx, done := context.WithTimeout(context.Background(), time.Second*30)
+	defer done()
+	assert.NoError(t, proc.Close(ctx))
+}
