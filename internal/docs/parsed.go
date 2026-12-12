@@ -17,8 +17,21 @@ func (f FieldSpec) ParsedConfigFromAny(v any) (pConf *ParsedConfig, err error) {
 	case *yaml.Node:
 		pConf.line = &t.Line
 		pConf.generic, err = f.YAMLToValue(t, ToValueConfig{})
+		if err == nil && f.Type == FieldTypeObject && len(f.Children) > 0 {
+			pConf.provided = providedFromYAML(f.Children, t)
+		}
 	default:
+		// The provided fields are recorded before parsing, as parsing adds
+		// default values to the source map.
+		if f.Type == FieldTypeObject && len(f.Children) > 0 {
+			if m, ok := v.(map[string]any); ok {
+				pConf.provided = providedFromAny(f.Children, m)
+			}
+		}
 		pConf.generic, err = f.AnyToValue(v, ToValueConfig{})
+		if err != nil {
+			pConf.provided = nil
+		}
 	}
 	return
 }
@@ -29,10 +42,75 @@ func (f FieldSpecs) ParsedConfigFromAny(v any) (pConf *ParsedConfig, err error) 
 	case *yaml.Node:
 		pConf.line = &t.Line
 		pConf.generic, err = f.YAMLToMap(t, ToValueConfig{})
+		if err == nil {
+			pConf.provided = providedFromYAML(f, t)
+		}
 	default:
+		// The provided fields are recorded before parsing, as parsing adds
+		// default values to the source map.
+		if m, ok := v.(map[string]any); ok {
+			pConf.provided = providedFromAny(f, m)
+		}
 		pConf.generic, err = f.AnyToMap(v, ToValueConfig{})
+		if err != nil {
+			pConf.provided = nil
+		}
 	}
 	return
+}
+
+// providedFromYAML builds a map mirroring the fields that were explicitly
+// present in a YAML mapping node, recursing into object fields so that
+// nested fields are only marked as provided when they were also set
+// explicitly. Values are existence markers only; default values that were
+// added during parsing are not included.
+func providedFromYAML(f FieldSpecs, node *yaml.Node) map[string]any {
+	node = unwrapDocumentNode(node)
+	provided := map[string]any{}
+	if node == nil || node.Kind != yaml.MappingNode {
+		return provided
+	}
+
+	specsMap := map[string]FieldSpec{}
+	for _, field := range f {
+		specsMap[field.Name] = field
+	}
+
+	for _, pair := range resolveMergeKeys(node) {
+		fieldName := pair.key.Value
+		if _, exists := provided[fieldName]; exists {
+			continue
+		}
+		if spec, exists := specsMap[fieldName]; exists && spec.Type == FieldTypeObject && len(spec.Children) > 0 && pair.value.Kind == yaml.MappingNode {
+			provided[fieldName] = providedFromYAML(spec.Children, pair.value)
+		} else {
+			provided[fieldName] = struct{}{}
+		}
+	}
+	return provided
+}
+
+// providedFromAny builds a map mirroring the fields that were explicitly
+// present in a generic map value, following the same rules as
+// providedFromYAML.
+func providedFromAny(f FieldSpecs, m map[string]any) map[string]any {
+	provided := map[string]any{}
+
+	specsMap := map[string]FieldSpec{}
+	for _, field := range f {
+		specsMap[field.Name] = field
+	}
+
+	for fieldName, fieldValue := range m {
+		if spec, exists := specsMap[fieldName]; exists && spec.Type == FieldTypeObject && len(spec.Children) > 0 {
+			if childMap, ok := fieldValue.(map[string]any); ok {
+				provided[fieldName] = providedFromAny(spec.Children, childMap)
+				continue
+			}
+		}
+		provided[fieldName] = struct{}{}
+	}
+	return provided
 }
 
 // ParsedConfig represents a plugin configuration that has been validated and
@@ -41,7 +119,12 @@ func (f FieldSpecs) ParsedConfigFromAny(v any) (pConf *ParsedConfig, err error) 
 type ParsedConfig struct {
 	hiddenPath []string
 	generic    any
-	line       *int
+	// provided mirrors the structure of generic but only contains fields
+	// that were explicitly set in the source config, without any default
+	// values added during parsing. It is nil for parsed configs that were
+	// constructed programmatically rather than from a source config.
+	provided any
+	line     *int
 }
 
 func (p *ParsedConfig) Raw() any {
@@ -83,8 +166,17 @@ func (p *ParsedConfig) FullDotPath(path ...string) string {
 }
 
 // Contains checks whether the parsed config contains a given field identified
-// by its name.
+// by its name. A field that was not set in the source config is not
+// considered to be contained, even when a default value was added for it
+// during parsing.
 func (p *ParsedConfig) Contains(path ...string) bool {
+	if p.provided != nil {
+		gObj := gabs.Wrap(p.provided).S(p.hiddenPath...)
+		if gObj == nil {
+			return false
+		}
+		return gObj.Exists(path...)
+	}
 	gObj := gabs.Wrap(p.generic).S(p.hiddenPath...)
 	return gObj.Exists(path...)
 }
