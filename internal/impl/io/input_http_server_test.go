@@ -1,6 +1,7 @@
 package io_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -1410,4 +1411,345 @@ http_server:
 
 	assert.Equal(t, "200 OK", resp.Status)
 	assert.Equal(t, "foo", resp.Header.Get("Access-Control-Allow-Origin"))
+}
+
+func TestHTTPServerMaxBodySize(t *testing.T) {
+	t.Parallel()
+
+	tCtx, done := context.WithTimeout(context.Background(), time.Minute)
+	defer done()
+
+	reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
+	mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
+	require.NoError(t, err)
+
+	conf := parseYAMLInputConf(t, `
+http_server:
+  path: /testpost
+  max_body_size: 300
+`)
+
+	h, err := mgr.NewInput(conf)
+	require.NoError(t, err)
+
+	server := httptest.NewServer(reg.mut)
+	defer server.Close()
+
+	// Acks everything that makes it past the limit and records what was seen.
+	var consumedMut sync.Mutex
+	var consumed []string
+	consumerDone := make(chan struct{})
+	go func() {
+		defer close(consumerDone)
+		for ts := range h.TransactionChan() {
+			consumedMut.Lock()
+			for _, p := range message.GetAllBytes(ts.Payload) {
+				consumed = append(consumed, string(p))
+			}
+			consumedMut.Unlock()
+			_ = ts.Ack(tCtx, nil)
+		}
+	}()
+
+	atLimit := string(bytes.Repeat([]byte("a"), 300))
+	overLimit := atLimit + "b"
+
+	multipartHdr, multipartUnder, err := createMultipart([]string{"part one", "part two"}, "text/plain")
+	require.NoError(t, err)
+	require.Less(t, len(multipartUnder), 300)
+
+	// Each part is under the limit, but the body as a whole is not.
+	multipartOverHdr, multipartOver, err := createMultipart([]string{atLimit[:200], atLimit[:200]}, "text/plain")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name        string
+		contentType string
+		body        string
+		chunked     bool
+		gzip        bool
+		expStatus   int
+		expMsgs     []string
+	}{
+		{
+			name:      "body under the limit",
+			body:      "hello world",
+			expStatus: http.StatusOK,
+			expMsgs:   []string{"hello world"},
+		},
+		{
+			name:      "body exactly at the limit",
+			body:      atLimit,
+			expStatus: http.StatusOK,
+			expMsgs:   []string{atLimit},
+		},
+		{
+			name:      "body over the limit",
+			body:      overLimit,
+			expStatus: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:      "chunked body exactly at the limit",
+			body:      atLimit,
+			chunked:   true,
+			expStatus: http.StatusOK,
+			expMsgs:   []string{atLimit},
+		},
+		{
+			name:      "chunked body over the limit",
+			body:      overLimit,
+			chunked:   true,
+			expStatus: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:      "chunked body over the limit with gzip response",
+			body:      overLimit,
+			chunked:   true,
+			gzip:      true,
+			expStatus: http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:        "multipart body under the limit",
+			contentType: multipartHdr,
+			body:        string(multipartUnder),
+			expStatus:   http.StatusOK,
+			expMsgs:     []string{"part one", "part two"},
+		},
+		{
+			name:        "multipart body over the limit",
+			contentType: multipartOverHdr,
+			body:        string(multipartOver),
+			expStatus:   http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:        "chunked multipart body over the limit",
+			contentType: multipartOverHdr,
+			body:        string(multipartOver),
+			chunked:     true,
+			expStatus:   http.StatusRequestEntityTooLarge,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			consumedMut.Lock()
+			consumed = nil
+			consumedMut.Unlock()
+
+			var body io.Reader = bytes.NewBufferString(test.body)
+			if test.chunked {
+				// Hiding the concrete type prevents the client from setting a
+				// content length, which results in a chunked request.
+				body = io.NopCloser(body)
+			}
+
+			req, err := http.NewRequest(http.MethodPost, server.URL+"/testpost", body)
+			require.NoError(t, err)
+			if test.chunked {
+				require.EqualValues(t, 0, req.ContentLength)
+			}
+
+			contentType := test.contentType
+			if contentType == "" {
+				contentType = "application/octet-stream"
+			}
+			req.Header.Set("Content-Type", contentType)
+			if test.gzip {
+				req.Header.Set("Accept-Encoding", "gzip")
+			}
+
+			res, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer res.Body.Close()
+
+			assert.Equal(t, test.expStatus, res.StatusCode)
+			if test.expStatus == http.StatusRequestEntityTooLarge {
+				assert.True(t, res.Close, "expected the connection to be closed")
+			}
+
+			consumedMut.Lock()
+			assert.Equal(t, test.expMsgs, consumed)
+			consumedMut.Unlock()
+		})
+	}
+
+	h.TriggerStopConsuming()
+	require.NoError(t, h.WaitForClose(tCtx))
+	<-consumerDone
+}
+
+// A request that declares an oversized body must be rejected before any of the
+// body is read.
+func TestHTTPServerMaxBodySizeRejectsBeforeRead(t *testing.T) {
+	t.Parallel()
+
+	tCtx, done := context.WithTimeout(context.Background(), time.Minute)
+	defer done()
+
+	reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
+	mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
+	require.NoError(t, err)
+
+	conf := parseYAMLInputConf(t, `
+http_server:
+  path: /testpost
+  max_body_size: 10
+`)
+
+	h, err := mgr.NewInput(conf)
+	require.NoError(t, err)
+
+	server := httptest.NewServer(reg.mut)
+	defer server.Close()
+
+	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(time.Second*10)))
+
+	// Only the headers are sent, the body never arrives.
+	_, err = fmt.Fprintf(conn, "POST /testpost HTTP/1.1\r\nHost: %v\r\nContent-Length: 1000000\r\n\r\n", server.Listener.Addr())
+	require.NoError(t, err)
+
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	require.NoError(t, err)
+	defer res.Body.Close()
+
+	assert.Equal(t, http.StatusRequestEntityTooLarge, res.StatusCode)
+	assert.True(t, res.Close, "expected the connection to be closed")
+
+	h.TriggerStopConsuming()
+	require.NoError(t, h.WaitForClose(tCtx))
+}
+
+func TestHTTPServerMaxBodySizeBeforeRateLimit(t *testing.T) {
+	t.Parallel()
+
+	tCtx, done := context.WithTimeout(context.Background(), time.Minute)
+	defer done()
+
+	reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
+
+	mgrConf, err := testutil.ManagerFromYAML(`
+rate_limit_resources:
+  - label: foorl
+    local:
+      count: 1
+      interval: 60s
+`)
+	require.NoError(t, err)
+
+	mgr, err := manager.New(mgrConf, manager.OptSetAPIReg(reg))
+	require.NoError(t, err)
+
+	conf := parseYAMLInputConf(t, `
+http_server:
+  path: /testpost
+  rate_limit: foorl
+  max_body_size: 10
+`)
+
+	h, err := mgr.NewInput(conf)
+	require.NoError(t, err)
+
+	server := httptest.NewServer(reg.mut)
+	defer server.Close()
+
+	go func() {
+		for ts := range h.TransactionChan() {
+			_ = ts.Ack(tCtx, nil)
+		}
+	}()
+
+	post := func(body string) int {
+		t.Helper()
+		res, err := http.Post(server.URL+"/testpost", "application/octet-stream", bytes.NewBufferString(body))
+		require.NoError(t, err)
+		res.Body.Close()
+		return res.StatusCode
+	}
+
+	// An oversized request with a declared length does not use up the rate
+	// limit, so the request after it is still accepted.
+	assert.Equal(t, http.StatusRequestEntityTooLarge, post("this body is too large"))
+	assert.Equal(t, http.StatusOK, post("hello"))
+	assert.Equal(t, http.StatusTooManyRequests, post("hello"))
+
+	h.TriggerStopConsuming()
+	require.NoError(t, h.WaitForClose(tCtx))
+}
+
+func TestHTTPServerMaxBodySizeWebsockets(t *testing.T) {
+	t.Parallel()
+
+	tCtx, done := context.WithTimeout(context.Background(), time.Minute)
+	defer done()
+
+	reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
+	mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
+	require.NoError(t, err)
+
+	conf := parseYAMLInputConf(t, `
+http_server:
+  ws_path: /testws
+  max_body_size: 10
+`)
+
+	h, err := mgr.NewInput(conf)
+	require.NoError(t, err)
+
+	server := httptest.NewServer(reg.mut)
+	defer server.Close()
+
+	purl, err := url.Parse(server.URL + "/testws")
+	require.NoError(t, err)
+	purl.Scheme = "ws"
+
+	client, _, err := websocket.DefaultDialer.Dial(purl.String(), http.Header{})
+	require.NoError(t, err)
+	defer client.Close()
+
+	// A payload exactly at the limit is consumed.
+	require.NoError(t, client.WriteMessage(websocket.BinaryMessage, []byte("0123456789")))
+
+	select {
+	case ts := <-h.TransactionChan():
+		assert.Equal(t, [][]byte{[]byte("0123456789")}, message.GetAllBytes(ts.Payload))
+		require.NoError(t, ts.Ack(tCtx, nil))
+	case <-time.After(time.Second * 5):
+		t.Fatal("Timed out waiting for message")
+	}
+
+	// A payload over the limit is not, and the connection is closed.
+	require.NoError(t, client.WriteMessage(websocket.BinaryMessage, []byte("0123456789a")))
+
+	require.NoError(t, client.SetReadDeadline(time.Now().Add(time.Second*5)))
+	_, _, err = client.ReadMessage()
+	require.Error(t, err)
+	assert.True(t, websocket.IsCloseError(err, websocket.CloseMessageTooBig), "unexpected error: %v", err)
+
+	select {
+	case ts, open := <-h.TransactionChan():
+		if open {
+			t.Errorf("Unexpected message: %s", message.GetAllBytes(ts.Payload))
+		}
+	case <-time.After(time.Millisecond * 100):
+	}
+
+	h.TriggerStopConsuming()
+	require.NoError(t, h.WaitForClose(tCtx))
+}
+
+func TestHTTPServerMaxBodySizeNegative(t *testing.T) {
+	t.Parallel()
+
+	mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(apiRegGorillaMutWrapper{mut: mux.NewRouter()}))
+	require.NoError(t, err)
+
+	_, err = mgr.NewInput(parseYAMLInputConf(t, `
+http_server:
+  path: /testpost
+  max_body_size: -1
+`))
+	require.ErrorContains(t, err, "max_body_size must be 0 or more")
 }
