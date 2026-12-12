@@ -159,7 +159,8 @@ require (
 	github.com/tilinna/z85 v1.0.0
 	github.com/trinodb/trino-go-client v1.4.1
 	github.com/twmb/franz-go v1.20.7
-	github.com/twmb/franz-go/pkg/kadm v1.16.0
+	github.com/twmb/franz-go/pkg/kadm v1.17.1
+	github.com/twmb/franz-go/pkg/kfake v0.0.0-20260218082530-ae75cacb982c // untagged; same monorepo commit as franz-go v1.20.7
 	github.com/twmb/franz-go/pkg/kmsg v1.12.0
 	github.com/twmb/franz-go/pkg/sasl/kerberos v1.1.0
 	github.com/urfave/cli/v2 v2.27.7
