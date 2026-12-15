@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
  - `http_server` input field `max_body_size` rejects HTTP request bodies over the given size with a `413` response before they are read into memory, and closes websocket connections that send a larger payload @janpaepke
+ - `gcp_bigquery` output field `job_project`, to create load jobs in a different project from the one holding the dataset, for example to use another project's slot reservation @Shareed2k
 
 ### Changed
 
@@ -23,6 +24,10 @@ All notable changes to this project will be documented in this file.
  - `mqtt` input no longer leaves a connection open each time it reconnects after a failed subscription, such as one with an invalid topic filter (`a/#/b`) or a `qos` above 2 @triswell
  - `fallback` output no longer panics with `send on closed channel` when an output fails a batch while the stream is shutting down @weird-oecophylla
  - `schema_registry_encode` no longer copies the whole batch for every message when resolving the subject @weichong-allium
+ - The `patch` bloblang method now returns an error instead of panicking and crashing the process when a changelog adds an element to an array @joshazmy
+ - The `diff` bloblang method now reports a field whose type changed (e.g. `1` to `"1"`) as an `update` instead of failing with `types do not match` @joshazmy
+ - `grpc_client` input with `rpc_type: bidi` now returns the server's error when a stream fails, instead of hiding it and leaving a goroutine behind on each reconnect @ilyalavrenov
+ - Processor and output spans of failed messages now set the span status to `Error`, so tracing backends such as Jaeger and Grafana Tempo show them as errors @piratecarrot
 
 ## 1.23.0 - 2026-11-16
 
