@@ -24,6 +24,7 @@ All notable changes to this project will be documented in this file.
  - `fallback` output no longer panics with `send on closed channel` when an output fails a batch while the stream is shutting down @weird-oecophylla
  - `schema_registry_encode` no longer copies the whole batch for every message when resolving the subject @weichong-allium
  - The `patch` bloblang method now returns an error instead of panicking and crashing the process when a changelog adds an element to an array @joshazmy
+ - The `diff` bloblang method now reports a field whose type changed (e.g. `1` to `"1"`) as an `update` instead of failing with `types do not match` @joshazmy
  - `grpc_client` input with `rpc_type: bidi` now returns the server's error when a stream fails, instead of hiding it and leaving a goroutine behind on each reconnect @ilyalavrenov
 
 ## 1.23.0 - 2026-11-16
