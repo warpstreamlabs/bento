@@ -48,7 +48,7 @@ download_options:
   repository: foo/bar
 `, modelFile),
 			expectError: true,
-			errContains: "must be a directory",
+			errContains: "failed to create download path",
 		},
 		{
 			name: "download with dangling symlink path should fail",
@@ -60,7 +60,7 @@ download_options:
   repository: foo/bar
 `, danglingLink),
 			expectError: true,
-			errContains: "does not exist",
+			errContains: "failed to create download path",
 		},
 		{
 			name: "download without repository should fail",
