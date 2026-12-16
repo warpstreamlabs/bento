@@ -84,9 +84,10 @@ id: ${! json("id") }
 
 	out := newTestOutputV2(t, conf)
 
-	out.Connect(context.Background())
+	err := out.Connect(context.Background())
+	require.NoError(t, err)
 
-	err := out.WriteBatch(context.Background(), service.MessageBatch{
+	err = out.WriteBatch(context.Background(), service.MessageBatch{
 		service.NewMessage([]byte(`{"id":"a"}`)),
 		service.NewMessage([]byte(`{"id":"b"}`)),
 	})
@@ -220,7 +221,8 @@ id: ${! json("id") }
 	connCtx, cancelFunc := context.WithTimeout(context.Background(), time.Second*5)
 	defer cancelFunc()
 
-	out.Connect(connCtx)
+	err := out.Connect(connCtx)
+	require.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -229,7 +231,7 @@ id: ${! json("id") }
 		cancel()
 	}()
 
-	err := out.WriteBatch(ctx, service.MessageBatch{
+	err = out.WriteBatch(ctx, service.MessageBatch{
 		service.NewMessage([]byte(`{"id":"a"}`)),
 	})
 	assert.ErrorContains(t, err, "context canceled")
