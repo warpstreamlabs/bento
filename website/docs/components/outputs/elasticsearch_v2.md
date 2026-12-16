@@ -148,7 +148,7 @@ Default: `"index"`
 
 ### `update_body_mapping`
 
-A Bloblang mapping whose result is sent as the [Request Body](https://www.elastic.co/docs/api/elasticsearch/operation/operation-update#request-body) of an update, used when `action` resolves to `update_body_mapping`. 
+A Bloblang mapping whose result is sent as the [Request Body](https://www.elastic.co/docs/api/elasticsearch/operation/operation-update#request-body) of an update, used when `action` resolves to `update_body_mapping`.
 The result must be an object containing `doc` or `script`, and can set any other update body field such as `upsert`, `doc_as_upsert` or `scripted_upsert`. If the mapping deletes the message, the message is dropped without being written.
 
 
