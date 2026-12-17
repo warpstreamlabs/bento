@@ -12,7 +12,7 @@ Allows you to configure a [batching policy](/docs/configuration/batching).`,
 		Examples: []any{
 			map[string]any{
 				"count":     0,
-				"byte_size": 5000,
+				"byte_size": "5Mi",
 				"period":    "1s",
 			},
 			map[string]any{
@@ -35,10 +35,10 @@ Allows you to configure a [batching policy](/docs/configuration/batching).`,
 				"count",
 				"A number of messages at which the batch should be flushed. If `0` disables count based batching.",
 			).HasDefault(0),
-			docs.FieldInt(
+			docs.FieldString(
 				"byte_size",
 				"An amount of bytes at which the batch should be flushed. If `0` disables size based batching.",
-			).HasDefault(0),
+			).HasDefault("0"),
 			docs.FieldString(
 				"period",
 				"A period in which an incomplete batch should be flushed regardless of its size.",
