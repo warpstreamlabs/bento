@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/warpstreamlabs/bento/internal/value"
 	"github.com/warpstreamlabs/bento/public/bloblang"
@@ -863,4 +864,38 @@ func getDefault(pathName string, field FieldSpec) (any, error) {
 		return m, nil
 	}
 	return nil, fmt.Errorf("field '%v' is required and was not present in the config", pathName)
+}
+
+//------------------------------------------------------------------------------
+
+// LintDurationField is function for linting a config field expected to be a
+// duration string.
+func LintDurationField(ctx LintContext, line, col int, v any) []Lint {
+	str, ok := v.(string)
+	if !ok {
+		return nil
+	}
+	if str == "" {
+		return nil
+	}
+	if _, err := time.ParseDuration(str); err != nil {
+		return []Lint{NewLintError(line, LintCustom, fmt.Errorf("invalid duration: %w", err))}
+	}
+	return nil
+}
+
+// LintByteSizeField is function for linting a config field expected to be a
+// human-readable byte size string.
+func LintByteSizeField(ctx LintContext, line, col int, v any) []Lint {
+	str, ok := v.(string)
+	if !ok {
+		return nil
+	}
+	if str == "" {
+		return nil
+	}
+	if _, err := value.IGetByteSize(str); err != nil {
+		return []Lint{NewLintError(line, LintCustom, fmt.Errorf("invalid byte size: %w", err))}
+	}
+	return nil
 }

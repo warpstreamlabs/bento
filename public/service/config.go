@@ -53,9 +53,17 @@ func NewStringField(name string) *ConfigField {
 // NewDurationField describes a new duration string type config field, allowing
 // users to define a time interval with strings of the form 60s, 3m, etc.
 func NewDurationField(name string) *ConfigField {
-	// TODO: Add linting rule for duration
 	return &ConfigField{
-		field: docs.FieldString(name, ""),
+		field: docs.FieldString(name, "").LinterFunc(docs.LintDurationField),
+	}
+}
+
+// NewByteSizeField describes a new byte size string type config field,
+// allowing users to define a number of bytes with human-readable strings of
+// the form 42KiB, 2GB, etc.
+func NewByteSizeField(name string) *ConfigField {
+	return &ConfigField{
+		field: docs.FieldString(name, "").LinterFunc(docs.LintByteSizeField),
 	}
 }
 
@@ -632,6 +640,13 @@ func (p *ParsedConfig) FieldString(path ...string) (string, error) {
 // returned.
 func (p *ParsedConfig) FieldDuration(path ...string) (time.Duration, error) {
 	return p.i.FieldDuration(path...)
+}
+
+// FieldByteSize accesses a human-readable byte size string field from the
+// parsed config by its name, returning the number of bytes it represents. If
+// the field is not found or is not a valid byte size string an error is returned.
+func (p *ParsedConfig) FieldByteSize(path ...string) (uint64, error) {
+	return p.i.FieldByteSize(path...)
 }
 
 // FieldStringList accesses a field that is a list of strings from the parsed

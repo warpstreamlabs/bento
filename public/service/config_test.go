@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -394,6 +395,67 @@ b:
 	res, err = iConf["d"].TryString(NewMessage([]byte("hello world")))
 	require.NoError(t, err)
 	assert.Equal(t, "xyzzy hello world baz", res)
+}
+
+func TestConfigByteSize(t *testing.T) {
+	spec := NewConfigSpec().
+		Field(NewByteSizeField("a")).
+		Field(NewStringField("b")).
+		Field(NewByteSizeField("d")).
+		Field(NewByteSizeField("e")).
+		Field(NewByteSizeField("f"))
+
+	parsedConfig, err := spec.ParseYAML(`
+a: 2KiB
+b: lots
+d: 4096
+e: 1000.5
+f: -100KB
+`, nil)
+	require.NoError(t, err)
+
+	_, err = parsedConfig.FieldByteSize("b")
+	require.Error(t, err)
+
+	_, err = parsedConfig.FieldByteSize("c")
+	require.Error(t, err)
+
+	a, err := parsedConfig.FieldByteSize("a")
+	require.NoError(t, err)
+	require.Equal(t, uint64(2048), a)
+
+	d, err := parsedConfig.FieldByteSize("d")
+	require.NoError(t, err)
+	require.Equal(t, uint64(4096), d)
+
+	e, err := parsedConfig.FieldByteSize("e")
+	require.NoError(t, err)
+	require.Equal(t, uint64(1000), e)
+
+	_, err = parsedConfig.FieldByteSize("f")
+	require.Error(t, err)
+}
+
+func TestConfigDuration(t *testing.T) {
+	spec := NewConfigSpec().
+		Field(NewDurationField("a")).
+		Field(NewStringField("b"))
+
+	parsedConfig, err := spec.ParseYAML(`
+a: 5s
+b: soon
+`, nil)
+	require.NoError(t, err)
+
+	_, err = parsedConfig.FieldDuration("b")
+	require.Error(t, err)
+
+	_, err = parsedConfig.FieldDuration("c")
+	require.Error(t, err)
+
+	d, err := parsedConfig.FieldDuration("a")
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Second, d)
 }
 
 func TestConfigFields(t *testing.T) {
