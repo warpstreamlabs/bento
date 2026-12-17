@@ -35,7 +35,7 @@ output:
     max_in_flight: 64
     batching:
       count: 0
-      byte_size: 0
+      byte_size: "0"
       period: ""
       jitter: 0
       check: ""
@@ -63,7 +63,7 @@ output:
     max_in_flight: 64
     batching:
       count: 0
-      byte_size: 0
+      byte_size: "0"
       period: ""
       jitter: 0
       check: ""
@@ -300,7 +300,7 @@ Type: `object`
 # Examples
 
 batching:
-  byte_size: 5000
+  byte_size: 5Mi
   count: 0
   period: 1s
 
@@ -332,8 +332,8 @@ Default: `0`
 An amount of bytes at which the batch should be flushed. If `0` disables size based batching.
 
 
-Type: `int`  
-Default: `0`  
+Type: `string`  
+Default: `"0"`  
 
 ### `batching.period`
 
