@@ -81,6 +81,8 @@ func ReadFileEnvSwap(store ifs.FS, path string, lookupEnvFn func(name string) (s
 	if configFile, err = store.Open(path); err != nil {
 		return
 	}
+	// On Linux the file watcher misses a replaced file while it is still open.
+	defer configFile.Close()
 
 	if info, ierr := configFile.Stat(); ierr == nil {
 		modTime = info.ModTime()

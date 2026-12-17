@@ -58,6 +58,38 @@ func (fs testFS) Remove(name string) error {
 	return errors.New("not implemented")
 }
 
+type closeTrackingFS struct {
+	testFS
+	closed bool
+}
+
+func (c *closeTrackingFS) Open(name string) (fs.File, error) {
+	f, err := c.testFS.Open(name)
+	return &closeTrackingFile{File: f, closed: &c.closed}, err
+}
+
+type closeTrackingFile struct {
+	fs.File
+	closed *bool
+}
+
+func (c *closeTrackingFile) Close() error {
+	*c.closed = true
+	return c.File.Close()
+}
+
+func TestReadFileEnvSwapCloses(t *testing.T) {
+	trackingFS := &closeTrackingFS{m: fstest.MapFS{
+		"foo.yaml": &fstest.MapFile{Data: []byte(`input: { inproc: foo }`)},
+	}}
+
+	data, lints, _, err := ReadFileEnvSwap(trackingFS, "foo.yaml", os.LookupEnv)
+	require.NoError(t, err)
+	require.Empty(t, lints)
+	require.Equal(t, `input: { inproc: foo }`, string(data))
+	require.True(t, trackingFS.closed)
+}
+
 func TestCustomFileSync(t *testing.T) {
 	testFS := &testFS{m: fstest.MapFS{
 		"foo_main.yaml": &fstest.MapFile{

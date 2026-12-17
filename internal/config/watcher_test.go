@@ -276,6 +276,74 @@ func TestReaderStreamDirectWatching(t *testing.T) {
 	changes.requireLabels(t, map[string]string{"a": "a3", "b": "", "c": "c3"})
 }
 
+func TestReaderStreamReplacedFileWatching(t *testing.T) {
+	streamConf := func(label string) []byte {
+		return fmt.Appendf(nil, `output: { label: %v, drop: {} }`, label)
+	}
+
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, dir string) (path string, replace func())
+	}{
+		{
+			name: "rename over the file",
+			setup: func(t *testing.T, dir string) (string, func()) {
+				path := filepath.Join(dir, "a.yaml")
+				require.NoError(t, os.WriteFile(path, streamConf("a1"), 0o644))
+				return path, func() {
+					tmpPath := filepath.Join(dir, "a.tmp")
+					require.NoError(t, os.WriteFile(tmpPath, streamConf("a2"), 0o644))
+					require.NoError(t, os.Rename(tmpPath, path))
+				}
+			},
+		},
+		{
+			name: "kubernetes config map update",
+			setup: func(t *testing.T, dir string) (string, func()) {
+				path := filepath.Join(dir, "a.yaml")
+				require.NoError(t, os.Mkdir(filepath.Join(dir, "..t1"), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "..t1", "a.yaml"), streamConf("a1"), 0o644))
+				require.NoError(t, os.Symlink("..t1", filepath.Join(dir, "..data")))
+				require.NoError(t, os.Symlink(filepath.Join("..data", "a.yaml"), path))
+				return path, func() {
+					require.NoError(t, os.Mkdir(filepath.Join(dir, "..t2"), 0o755))
+					require.NoError(t, os.WriteFile(filepath.Join(dir, "..t2", "a.yaml"), streamConf("a2"), 0o644))
+					require.NoError(t, os.Symlink("..t2", filepath.Join(dir, "..data_tmp")))
+					require.NoError(t, os.Rename(filepath.Join(dir, "..data_tmp"), filepath.Join(dir, "..data")))
+					require.NoError(t, os.RemoveAll(filepath.Join(dir, "..t1")))
+				}
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path, replace := test.setup(t, t.TempDir())
+
+			rdr := newDummyReader("", nil, OptSetStreamPaths(path))
+			_, _, err := rdr.ReadStreams(map[string]stream.Config{})
+			require.NoError(t, err)
+
+			changes := newStreamChangeRecorder()
+			require.NoError(t, rdr.SubscribeStreamChanges(changes.update))
+
+			testMgr, err := manager.New(manager.ResourceConfig{})
+			require.NoError(t, err)
+			require.NoError(t, rdr.BeginFileWatching(testMgr, true))
+			t.Cleanup(func() {
+				require.NoError(t, rdr.Close(context.Background()))
+			})
+
+			replace()
+			changes.requireLabels(t, map[string]string{"a": "a2"})
+
+			// The file that took its place must be watched as well
+			require.NoError(t, os.WriteFile(path, streamConf("a3"), 0o644))
+			changes.requireLabels(t, map[string]string{"a": "a3"})
+		})
+	}
+}
+
 func TestReaderStreamWildcardWatching(t *testing.T) {
 	confDir := t.TempDir()
 
