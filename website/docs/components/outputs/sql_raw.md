@@ -37,7 +37,7 @@ output:
     max_in_flight: 64
     batching:
       count: 0
-      byte_size: "0"
+      byte_size: 0
       period: ""
       jitter: 0
       check: ""
@@ -93,7 +93,7 @@ output:
       expiry_window: ""
     batching:
       count: 0
-      byte_size: "0"
+      byte_size: 0
       period: ""
       jitter: 0
       check: ""
@@ -544,7 +544,17 @@ An amount of bytes at which the batch should be flushed. If `0` disables size ba
 
 
 Type: `string`  
-Default: `"0"`  
+Default: `0`  
+
+```yml
+# Examples
+
+byte_size: 4Ki
+
+byte_size: 5MiB
+
+byte_size: 1GB
+```
 
 ### `batching.period`
 
