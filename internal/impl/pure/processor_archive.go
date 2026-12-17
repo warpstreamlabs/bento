@@ -264,9 +264,13 @@ func (f fakeInfo) Sys() any {
 }
 
 func (d *archive) createHeaderFunc(msg service.MessageBatch) func(int, *service.Message) os.FileInfo {
+	var pathExec *service.MessageBatchInterpolationExecutor
 	return func(index int, body *service.Message) os.FileInfo {
+		if pathExec == nil {
+			pathExec = msg.InterpolationExecutor(d.path)
+		}
 		bBytes, _ := body.AsBytes()
-		name, err := msg.TryInterpolatedString(index, d.path)
+		name, err := pathExec.TryString(index)
 		if err != nil {
 			d.log.Errorf("Name interpolation error: %v", err)
 		}

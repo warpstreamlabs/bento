@@ -167,13 +167,32 @@ type sqsAttributes struct {
 	content      *string
 }
 
+type sqsInterpolationExecutors struct {
+	groupID      *service.MessageBatchInterpolationExecutor
+	dedupeID     *service.MessageBatchInterpolationExecutor
+	delaySeconds *service.MessageBatchInterpolationExecutor
+}
+
+func (a *sqsWriter) newInterpolationExecutors(batch service.MessageBatch) (ie sqsInterpolationExecutors) {
+	if a.conf.MessageGroupID != nil {
+		ie.groupID = batch.InterpolationExecutor(a.conf.MessageGroupID)
+	}
+	if a.conf.MessageDeduplicationID != nil {
+		ie.dedupeID = batch.InterpolationExecutor(a.conf.MessageDeduplicationID)
+	}
+	if a.conf.DelaySeconds != nil {
+		ie.delaySeconds = batch.InterpolationExecutor(a.conf.DelaySeconds)
+	}
+	return ie
+}
+
 var sqsAttributeKeyInvalidCharRegexp = regexp.MustCompile(`(^\.)|(\.\.)|(^aws\.)|(^amazon\.)|(\.$)|([^a-z0-9_\-.]+)`)
 
 func isValidSQSAttribute(k, v string) bool {
 	return len(sqsAttributeKeyInvalidCharRegexp.FindStringIndex(strings.ToLower(k))) == 0
 }
 
-func (a *sqsWriter) getSQSAttributes(batch service.MessageBatch, i int) (sqsAttributes, error) {
+func (a *sqsWriter) getSQSAttributes(batch service.MessageBatch, i int, execs sqsInterpolationExecutors) (sqsAttributes, error) {
 	msg := batch[i]
 	keys := []string{}
 	_ = a.conf.Metadata.WalkMut(msg, func(k string, v any) error {
@@ -205,21 +224,21 @@ func (a *sqsWriter) getSQSAttributes(batch service.MessageBatch, i int) (sqsAttr
 	var groupID, dedupeID *string
 	var delaySeconds int32
 	if a.conf.MessageGroupID != nil {
-		groupIDStr, err := batch.TryInterpolatedString(i, a.conf.MessageGroupID)
+		groupIDStr, err := execs.groupID.TryString(i)
 		if err != nil {
 			return sqsAttributes{}, fmt.Errorf("group id interpolation: %w", err)
 		}
 		groupID = aws.String(groupIDStr)
 	}
 	if a.conf.MessageDeduplicationID != nil {
-		dedupeIDStr, err := batch.TryInterpolatedString(i, a.conf.MessageDeduplicationID)
+		dedupeIDStr, err := execs.dedupeID.TryString(i)
 		if err != nil {
 			return sqsAttributes{}, fmt.Errorf("dedupe id interpolation: %w", err)
 		}
 		dedupeID = aws.String(dedupeIDStr)
 	}
 	if a.conf.DelaySeconds != nil {
-		delaySecondsStr, err := batch.TryInterpolatedString(i, a.conf.DelaySeconds)
+		delaySecondsStr, err := execs.delaySeconds.TryString(i)
 		if err != nil {
 			return sqsAttributes{}, fmt.Errorf("delay seconds interpolation: %w", err)
 		}
@@ -257,9 +276,11 @@ func (a *sqsWriter) WriteBatch(ctx context.Context, batch service.MessageBatch) 
 	entries := []types.SendMessageBatchRequestEntry{}
 	attrMap := map[string]sqsAttributes{}
 
+	interpolationExecs := a.newInterpolationExecutors(batch)
+
 	for i := range batch {
 		id := strconv.Itoa(i)
-		attrs, err := a.getSQSAttributes(batch, i)
+		attrs, err := a.getSQSAttributes(batch, i, interpolationExecs)
 		if err != nil {
 			return err
 		}

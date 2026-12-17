@@ -242,6 +242,11 @@ func (s *sqlRawOutput) writeBatch(ctx context.Context, batch service.MessageBatc
 		executor = batch.BloblangExecutor(s.argsMapping)
 	}
 
+	var queryDynExec *service.MessageBatchInterpolationExecutor
+	if s.queryDyn != nil {
+		queryDynExec = batch.InterpolationExecutor(s.queryDyn)
+	}
+
 	for i := range batch {
 		var args []any
 		if s.argsMapping != nil {
@@ -264,7 +269,7 @@ func (s *sqlRawOutput) writeBatch(ctx context.Context, batch service.MessageBatc
 		queryStr := s.queryStatic
 		if s.queryDyn != nil {
 			var err error
-			if queryStr, err = batch.TryInterpolatedString(i, s.queryDyn); err != nil {
+			if queryStr, err = queryDynExec.TryString(i); err != nil {
 				return fmt.Errorf("query interpolation error: %w", err)
 			}
 		}

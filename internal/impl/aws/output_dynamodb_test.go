@@ -1042,3 +1042,58 @@ json_map_columns:
 
 	assert.Equal(t, expected, request)
 }
+
+func TestDynamoDBPerMessageStringColumnsAcrossPutsAndDeletes(t *testing.T) {
+	db := testDDBOWriter(t, `
+table: FooTable
+string_columns:
+  id: ${!json("id")}
+  type: ${!json("type")}
+  content: ${!json("content")}
+delete:
+  condition: meta("operation") == "delete"
+  partition_key: id
+  sort_key: type
+`)
+
+	var request map[string][]types.WriteRequest
+
+	db.client = &mockDynamoDB{
+		batchFn: func(input *dynamodb.BatchWriteItemInput) (*dynamodb.BatchWriteItemOutput, error) {
+			request = input.RequestItems
+			return &dynamodb.BatchWriteItemOutput{}, nil
+		},
+	}
+
+	newMsg := func(body, op string) *service.Message {
+		m := service.NewMessage([]byte(body))
+		m.MetaSet("operation", op)
+		return m
+	}
+
+	require.NoError(t, db.WriteBatch(context.Background(), service.MessageBatch{
+		newMsg(`{"id":"id0","type":"t0","content":"c0"}`, "put"),
+		newMsg(`{"id":"id1","type":"t1","content":"c1"}`, "delete"),
+		newMsg(`{"id":"id2","type":"t2","content":"c2"}`, "delete"),
+		newMsg(`{"id":"id3","type":"t3","content":"c3"}`, "put"),
+	}))
+
+	s := func(v string) types.AttributeValue { return &types.AttributeValueMemberS{Value: v} }
+
+	assert.Equal(t, map[string][]types.WriteRequest{
+		"FooTable": {
+			{PutRequest: &types.PutRequest{Item: map[string]types.AttributeValue{
+				"id": s("id0"), "type": s("t0"), "content": s("c0"),
+			}}},
+			{DeleteRequest: &types.DeleteRequest{Key: map[string]types.AttributeValue{
+				"id": s("id1"), "type": s("t1"),
+			}}},
+			{DeleteRequest: &types.DeleteRequest{Key: map[string]types.AttributeValue{
+				"id": s("id2"), "type": s("t2"),
+			}}},
+			{PutRequest: &types.PutRequest{Item: map[string]types.AttributeValue{
+				"id": s("id3"), "type": s("t3"), "content": s("c3"),
+			}}},
+		},
+	}, request)
+}

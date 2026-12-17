@@ -299,3 +299,67 @@ max_retries: 2
 		t.Errorf("Expected kinesis.PutRecords to have call count %d, got %d", exp, calls)
 	}
 }
+
+func TestKinesisToRecordsInterpolatedKeysPerMessage(t *testing.T) {
+	k := testKOWriter(t, `
+stream: foo
+partition_key: ${! meta("pk") }
+hash_key: ${! meta("hk").not_null() }
+`)
+
+	newMsg := func(body, pk string, hk any) *service.Message {
+		m := service.NewMessage([]byte(body))
+		m.MetaSetMut("pk", pk)
+		if hk != nil {
+			m.MetaSetMut("hk", hk)
+		}
+		return m
+	}
+
+	t.Run("each record resolves its own keys in order", func(t *testing.T) {
+		entries, err := k.toRecords(service.MessageBatch{
+			newMsg("first", "pk-a", "111"),
+			newMsg("second", "pk-b", "222"),
+			newMsg("third", "pk-c", "333"),
+		})
+		require.NoError(t, err)
+		require.Len(t, entries, 3)
+
+		for i, exp := range []struct{ body, pk, hk string }{
+			{"first", "pk-a", "111"},
+			{"second", "pk-b", "222"},
+			{"third", "pk-c", "333"},
+		} {
+			assert.Equal(t, exp.body, string(entries[i].Data))
+			assert.Equal(t, exp.pk, *entries[i].PartitionKey)
+			assert.Equal(t, exp.hk, *entries[i].ExplicitHashKey)
+		}
+	})
+
+	t.Run("a failing interpolation only fails its own message", func(t *testing.T) {
+		batch := service.MessageBatch{
+			newMsg("first", "pk-a", "111"),
+			newMsg("second", "pk-b", nil),
+			newMsg("third", "pk-c", "333"),
+		}
+		indexer := batch.Index()
+		entries, err := k.toRecords(batch)
+
+		var batchErr *service.BatchError
+		require.ErrorAs(t, err, &batchErr)
+		assert.Equal(t, 1, batchErr.IndexedErrors())
+		batchErr.WalkMessagesIndexedBy(indexer, func(i int, _ *service.Message, merr error) bool {
+			if i == 1 {
+				assert.Error(t, merr)
+			} else {
+				assert.NoError(t, merr)
+			}
+			return true
+		})
+
+		require.Len(t, entries, 3)
+		assert.Equal(t, "111", *entries[0].ExplicitHashKey)
+		assert.Equal(t, "333", *entries[2].ExplicitHashKey)
+		assert.Equal(t, "pk-c", *entries[2].PartitionKey)
+	})
+}

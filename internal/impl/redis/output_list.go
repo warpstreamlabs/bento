@@ -161,10 +161,11 @@ func (r *redisListWriter) WriteBatch(ctx context.Context, batch service.MessageB
 		return nil
 	}
 
+	keyExec := batch.InterpolationExecutor(r.key)
 	pipe := client.Pipeline()
 
 	for i := range batch {
-		key, err := batch.TryInterpolatedString(i, r.key)
+		key, err := keyExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("key interpolation error: %w", err)
 		}

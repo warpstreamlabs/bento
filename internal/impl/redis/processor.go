@@ -305,7 +305,7 @@ func getRedisOperator(opStr string) (redisOperator, error) {
 	return nil, fmt.Errorf("operator not recognised: %v", opStr)
 }
 
-func (r *redisProc) execRaw(ctx context.Context, index int, inBatch service.MessageBatch, msg *service.Message) error {
+func (r *redisProc) execRaw(ctx context.Context, index int, inBatch service.MessageBatch, commandExec *service.MessageBatchInterpolationExecutor, msg *service.Message) error {
 	executor := inBatch.BloblangExecutor(r.argsMapping)
 	resMsg, err := executor.Query(index)
 	if err != nil {
@@ -334,7 +334,7 @@ func (r *redisProc) execRaw(ctx context.Context, index int, inBatch service.Mess
 		}
 	}
 
-	command, err := inBatch.TryInterpolatedString(index, r.command)
+	command, err := commandExec.TryString(index)
 	if err != nil {
 		return fmt.Errorf("command interpolation error: %w", err)
 	}
@@ -356,9 +356,16 @@ func (r *redisProc) execRaw(ctx context.Context, index int, inBatch service.Mess
 
 func (r *redisProc) ProcessBatch(ctx context.Context, inBatch service.MessageBatch) ([]service.MessageBatch, error) {
 	newMsg := inBatch.Copy()
+	var keyExec, commandExec *service.MessageBatchInterpolationExecutor
+	if r.key != nil {
+		keyExec = inBatch.InterpolationExecutor(r.key)
+	}
+	if r.command != nil {
+		commandExec = inBatch.InterpolationExecutor(r.command)
+	}
 	for index, part := range newMsg {
 		if r.operator != nil {
-			key, err := inBatch.TryInterpolatedString(index, r.key)
+			key, err := keyExec.TryString(index)
 			if err != nil {
 				r.log.Errorf("Key interpolation error: %v", err)
 				part.SetError(fmt.Errorf("key interpolation error: %w", err))
@@ -369,7 +376,7 @@ func (r *redisProc) ProcessBatch(ctx context.Context, inBatch service.MessageBat
 				part.SetError(fmt.Errorf("redis operator failed: %w", err))
 			}
 		} else {
-			if err := r.execRaw(ctx, index, inBatch, part); err != nil {
+			if err := r.execRaw(ctx, index, inBatch, commandExec, part); err != nil {
 				r.log.Debugf("Args mapping failed: %v", err)
 				part.SetError(err)
 			}

@@ -132,10 +132,12 @@ func (c *Couchbase) process(ctx context.Context, batch service.MessageBatch) ([]
 		executor = batch.BloblangExecutor(c.content)
 	}
 
+	idExec := batch.InterpolationExecutor(c.id)
+
 	// generate query
 	for index, msg := range batch {
 		// generate id
-		k, err := batch.TryInterpolatedString(index, c.id)
+		k, err := idExec.TryString(index)
 		if err != nil {
 			return nil, fmt.Errorf("id interpolation error: %w", err)
 		}

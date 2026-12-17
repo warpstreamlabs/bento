@@ -124,10 +124,11 @@ func (r *redisPubSubWriter) WriteBatch(ctx context.Context, batch service.Messag
 		return nil
 	}
 
+	channelExec := batch.InterpolationExecutor(r.channel)
 	pipe := client.Pipeline()
 
 	for i := range batch {
-		channel, err := batch.TryInterpolatedString(i, r.channel)
+		channel, err := channelExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("channel interpolation error: %w", err)
 		}

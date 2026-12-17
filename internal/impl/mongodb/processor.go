@@ -117,6 +117,8 @@ type msgsAndModels struct {
 func (m *Processor) ProcessBatch(ctx context.Context, batch service.MessageBatch) ([]service.MessageBatch, error) {
 	writeModelsMap := map[string]msgsAndModels{}
 
+	collectionExec := batch.InterpolationExecutor(m.collection)
+
 	_ = batch.WalkWithBatchedErrors(func(i int, msg *service.Message) (err error) {
 		defer func() {
 			if err != nil {
@@ -134,7 +136,7 @@ func (m *Processor) ProcessBatch(ctx context.Context, batch service.MessageBatch
 			findOptions.Hint = hintJSON
 		}
 
-		collectionStr, err := batch.TryInterpolatedString(i, m.collection)
+		collectionStr, err := collectionExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("collection interpolation error: %w", err)
 		}

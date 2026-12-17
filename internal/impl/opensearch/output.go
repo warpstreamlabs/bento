@@ -267,6 +267,12 @@ func (e *Output) WriteBatch(ctx context.Context, msg service.MessageBatch) error
 
 	requests := make([]*pendingBulkIndex, len(msg))
 
+	actionExec := msg.InterpolationExecutor(e.conf.actionStr)
+	indexExec := msg.InterpolationExecutor(e.conf.indexStr)
+	pipelineExec := msg.InterpolationExecutor(e.conf.pipelineStr)
+	routingExec := msg.InterpolationExecutor(e.conf.routingStr)
+	idExec := msg.InterpolationExecutor(e.conf.idStr)
+
 	for i := range msg {
 		rawBytes, ierr := msg[i].AsBytes()
 		if ierr != nil {
@@ -275,19 +281,19 @@ func (e *Output) WriteBatch(ctx context.Context, msg service.MessageBatch) error
 		}
 
 		pbi := &pendingBulkIndex{Payload: rawBytes}
-		if pbi.Action, ierr = msg.TryInterpolatedString(i, e.conf.actionStr); ierr != nil {
+		if pbi.Action, ierr = actionExec.TryString(i); ierr != nil {
 			return fmt.Errorf("action interpolation error: %w", ierr)
 		}
-		if pbi.Index, ierr = msg.TryInterpolatedString(i, e.conf.indexStr); ierr != nil {
+		if pbi.Index, ierr = indexExec.TryString(i); ierr != nil {
 			return fmt.Errorf("index interpolation error: %w", ierr)
 		}
-		if pbi.Pipeline, ierr = msg.TryInterpolatedString(i, e.conf.pipelineStr); ierr != nil {
+		if pbi.Pipeline, ierr = pipelineExec.TryString(i); ierr != nil {
 			return fmt.Errorf("pipeline interpolation error: %w", ierr)
 		}
-		if pbi.Routing, ierr = msg.TryInterpolatedString(i, e.conf.routingStr); ierr != nil {
+		if pbi.Routing, ierr = routingExec.TryString(i); ierr != nil {
 			return fmt.Errorf("routing interpolation error: %w", ierr)
 		}
-		if pbi.ID, ierr = msg.TryInterpolatedString(i, e.conf.idStr); ierr != nil {
+		if pbi.ID, ierr = idExec.TryString(i); ierr != nil {
 			return fmt.Errorf("id interpolation error: %w", ierr)
 		}
 		requests[i] = pbi

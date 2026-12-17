@@ -181,26 +181,34 @@ func (a *azureTableStorageWriter) Connect(ctx context.Context) error {
 }
 
 func (a *azureTableStorageWriter) WriteBatch(wctx context.Context, batch service.MessageBatch) error {
+	transactionTypeExec := batch.InterpolationExecutor(a.conf.TransactionType)
+	tableNameExec := batch.InterpolationExecutor(a.conf.TableName)
+	partitionKeyExec := batch.InterpolationExecutor(a.conf.PartitionKey)
+	rowKeyExec := batch.InterpolationExecutor(a.conf.RowKey)
+	propertyExecs := make(map[string]*service.MessageBatchInterpolationExecutor, len(a.conf.Properties))
+	for property, value := range a.conf.Properties {
+		propertyExecs[property] = batch.InterpolationExecutor(value)
+	}
 	writeReqs := make(map[string]map[string]map[string][]*aztables.EDMEntity)
 	if err := batch.WalkWithBatchedErrors(func(i int, p *service.Message) error {
 		entity := &aztables.EDMEntity{}
-		transactionType, err := batch.TryInterpolatedString(i, a.conf.TransactionType)
+		transactionType, err := transactionTypeExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("transaction type interpolation error: %w", err)
 		}
-		tableName, err := batch.TryInterpolatedString(i, a.conf.TableName)
+		tableName, err := tableNameExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("table name interpolation error: %w", err)
 		}
-		partitionKey, err := batch.TryInterpolatedString(i, a.conf.PartitionKey)
+		partitionKey, err := partitionKeyExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("partition key interpolation error: %w", err)
 		}
 		entity.PartitionKey = partitionKey
-		if entity.RowKey, err = batch.TryInterpolatedString(i, a.conf.RowKey); err != nil {
+		if entity.RowKey, err = rowKeyExec.TryString(i); err != nil {
 			return fmt.Errorf("row key interpolation error: %w", err)
 		}
-		if entity.Properties, err = a.getProperties(i, p, batch); err != nil {
+		if entity.Properties, err = a.getProperties(i, p, propertyExecs); err != nil {
 			return err
 		}
 		if writeReqs[tableName] == nil {
@@ -217,7 +225,7 @@ func (a *azureTableStorageWriter) WriteBatch(wctx context.Context, batch service
 	return a.execBatch(wctx, writeReqs)
 }
 
-func (a *azureTableStorageWriter) getProperties(i int, p *service.Message, batch service.MessageBatch) (map[string]any, error) {
+func (a *azureTableStorageWriter) getProperties(i int, p *service.Message, propertyExecs map[string]*service.MessageBatchInterpolationExecutor) (map[string]any, error) {
 	properties := make(map[string]any)
 	if len(a.conf.Properties) == 0 {
 		mBytes, err := p.AsBytes()
@@ -240,9 +248,9 @@ func (a *azureTableStorageWriter) getProperties(i int, p *service.Message, batch
 			}
 		}
 	} else {
-		for property, value := range a.conf.Properties {
+		for property, exec := range propertyExecs {
 			var err error
-			if properties[property], err = batch.TryInterpolatedString(i, value); err != nil {
+			if properties[property], err = exec.TryString(i); err != nil {
 				return nil, fmt.Errorf("property %v interpolation error: %w", property, err)
 			}
 		}

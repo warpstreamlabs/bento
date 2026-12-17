@@ -267,3 +267,87 @@ func TestSQSSendLimit(t *testing.T) {
 		},
 	}, in)
 }
+
+func TestSQSInterpolatedAttributesPerMessage(t *testing.T) {
+	newWriter := func(t *testing.T, sent *[]*sqs.SendMessageBatchInput) *sqsWriter {
+		t.Helper()
+
+		groupID, err := service.NewInterpolatedString(`group-${! meta("n") }`)
+		require.NoError(t, err)
+		dedupeID, err := service.NewInterpolatedString(`dedupe-${! meta("n") }`)
+		require.NoError(t, err)
+		delay, err := service.NewInterpolatedString(`${! meta("delay").not_null() }`)
+		require.NoError(t, err)
+
+		w, err := newSQSWriter(sqsoConfig{
+			URL:                    "http://foo.example.com",
+			MessageGroupID:         groupID,
+			MessageDeduplicationID: dedupeID,
+			DelaySeconds:           delay,
+			backoffCtor: func() backoff.BackOff {
+				return backoff.NewExponentialBackOff()
+			},
+		}, service.MockResources())
+		require.NoError(t, err)
+
+		w.sqs = &mockSqs{
+			fn: func(smbi *sqs.SendMessageBatchInput) (*sqs.SendMessageBatchOutput, error) {
+				cp := *smbi
+				cp.Entries = append([]types.SendMessageBatchRequestEntry(nil), smbi.Entries...)
+				*sent = append(*sent, &cp)
+				return &sqs.SendMessageBatchOutput{}, nil
+			},
+		}
+		return w
+	}
+
+	newMsg := func(body string, n int, delay any) *service.Message {
+		m := service.NewMessage([]byte(body))
+		m.MetaSetMut("n", n)
+		if delay != nil {
+			m.MetaSetMut("delay", delay)
+		}
+		return m
+	}
+
+	t.Run("each entry resolves its own values in order", func(t *testing.T) {
+		var sent []*sqs.SendMessageBatchInput
+		w := newWriter(t, &sent)
+
+		require.NoError(t, w.WriteBatch(context.Background(), service.MessageBatch{
+			newMsg("first", 1, 10),
+			newMsg("second", 2, 20),
+			newMsg("third", 3, 30),
+		}))
+
+		require.Len(t, sent, 1)
+		require.Len(t, sent[0].Entries, 3)
+		for i, exp := range []struct {
+			body, group, dedupe string
+			delay               int32
+		}{
+			{"first", "group-1", "dedupe-1", 10},
+			{"second", "group-2", "dedupe-2", 20},
+			{"third", "group-3", "dedupe-3", 30},
+		} {
+			entry := sent[0].Entries[i]
+			assert.Equal(t, exp.body, *entry.MessageBody)
+			assert.Equal(t, exp.group, *entry.MessageGroupId)
+			assert.Equal(t, exp.dedupe, *entry.MessageDeduplicationId)
+			assert.Equal(t, exp.delay, entry.DelaySeconds)
+		}
+	})
+
+	t.Run("a failing interpolation fails the batch before sending", func(t *testing.T) {
+		var sent []*sqs.SendMessageBatchInput
+		w := newWriter(t, &sent)
+
+		err := w.WriteBatch(context.Background(), service.MessageBatch{
+			newMsg("first", 1, 10),
+			newMsg("second", 2, nil),
+			newMsg("third", 3, 30),
+		})
+		require.Error(t, err)
+		assert.Empty(t, sent)
+	})
+}

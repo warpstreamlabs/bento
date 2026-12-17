@@ -135,8 +135,14 @@ func newKinesisWriter(conf koConfig, mgr *service.Resources) (*kinesisWriter, er
 func (a *kinesisWriter) toRecords(batch service.MessageBatch) ([]types.PutRecordsRequestEntry, error) {
 	entries := make([]types.PutRecordsRequestEntry, len(batch))
 
+	partKeyExec := batch.InterpolationExecutor(a.conf.PartitionKey)
+	var hashKeyExec *service.MessageBatchInterpolationExecutor
+	if a.conf.HashKey != nil {
+		hashKeyExec = batch.InterpolationExecutor(a.conf.HashKey)
+	}
+
 	err := batch.WalkWithBatchedErrors(func(i int, m *service.Message) error {
-		partKey, err := batch.TryInterpolatedString(i, a.conf.PartitionKey)
+		partKey, err := partKeyExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("partition key interpolation error: %w", err)
 		}
@@ -158,7 +164,7 @@ func (a *kinesisWriter) toRecords(batch service.MessageBatch) ([]types.PutRecord
 
 		var hashKey string
 		if a.conf.HashKey != nil {
-			if hashKey, err = batch.TryInterpolatedString(i, a.conf.HashKey); err != nil {
+			if hashKey, err = hashKeyExec.TryString(i); err != nil {
 				return fmt.Errorf("hash key interpolation error: %w", err)
 			}
 		}

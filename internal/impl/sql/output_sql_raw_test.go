@@ -147,3 +147,69 @@ func assertNoConnectGoroutineLeak(t *testing.T, o connectCloser, nilDB func()) {
 
 	require.NoError(t, o.Close(ctx))
 }
+
+func TestSQLRawOutputDynamicQueryPerMessage(t *testing.T) {
+	newOutput := func(t *testing.T) (*sqlRawOutput, *sql.DB) {
+		t.Helper()
+
+		db, err := sql.Open("sqlite", ":memory:")
+		require.NoError(t, err)
+		db.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = db.Close() })
+
+		_, err = db.Exec(`CREATE TABLE items (id INTEGER, v TEXT)`)
+		require.NoError(t, err)
+
+		query, err := service.NewInterpolatedString(`INSERT INTO items VALUES (${! json("id").not_null() }, '${! json("v") }')`)
+		require.NoError(t, err)
+
+		return &sqlRawOutput{
+			driver:   "sqlite",
+			queryDyn: query,
+			db:       db,
+			logger:   service.MockResources().Logger(),
+			shutSig:  shutdown.NewSignaller(),
+		}, db
+	}
+
+	readRows := func(t *testing.T, db *sql.DB) [][2]any {
+		t.Helper()
+		rows, err := db.Query(`SELECT id, v FROM items ORDER BY rowid`)
+		require.NoError(t, err)
+		defer rows.Close()
+
+		var res [][2]any
+		for rows.Next() {
+			var id int
+			var v string
+			require.NoError(t, rows.Scan(&id, &v))
+			res = append(res, [2]any{id, v})
+		}
+		require.NoError(t, rows.Err())
+		return res
+	}
+
+	t.Run("each message runs its own query in order", func(t *testing.T) {
+		o, db := newOutput(t)
+
+		require.NoError(t, o.WriteBatch(context.Background(), service.MessageBatch{
+			service.NewMessage([]byte(`{"id":1,"v":"a"}`)),
+			service.NewMessage([]byte(`{"id":2,"v":"b"}`)),
+			service.NewMessage([]byte(`{"id":3,"v":"c"}`)),
+		}))
+
+		require.Equal(t, [][2]any{{1, "a"}, {2, "b"}, {3, "c"}}, readRows(t, db))
+	})
+
+	t.Run("a failing interpolation stops the batch at that message", func(t *testing.T) {
+		o, db := newOutput(t)
+
+		require.Error(t, o.WriteBatch(context.Background(), service.MessageBatch{
+			service.NewMessage([]byte(`{"id":1,"v":"a"}`)),
+			service.NewMessage([]byte(`{"v":"b"}`)),
+			service.NewMessage([]byte(`{"id":3,"v":"c"}`)),
+		}))
+
+		require.Equal(t, [][2]any{{1, "a"}}, readRows(t, db))
+	})
+}

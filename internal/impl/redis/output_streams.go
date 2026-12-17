@@ -165,9 +165,10 @@ func (r *redisStreamsWriter) WriteBatch(ctx context.Context, batch service.Messa
 		return nil
 	}
 
+	streamExec := batch.InterpolationExecutor(r.stream)
 	pipe := client.Pipeline()
 	for i := range batch {
-		stream, err := batch.TryInterpolatedString(i, r.stream)
+		stream, err := streamExec.TryString(i)
 		if err != nil {
 			return fmt.Errorf("stream interpolation error: %w", err)
 		}

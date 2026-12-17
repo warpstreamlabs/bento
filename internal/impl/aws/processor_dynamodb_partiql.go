@@ -106,12 +106,16 @@ func newDynamoDBPartiQL(
 func (d *dynamoDBPartiQL) ProcessBatch(ctx context.Context, batch service.MessageBatch) ([]service.MessageBatch, error) {
 	stmts := []types.BatchStatementRequest{}
 	executor := batch.BloblangExecutor(d.args)
+	var dynQueryExec *service.MessageBatchInterpolationExecutor
+	if d.dynQuery != nil {
+		dynQueryExec = batch.InterpolationExecutor(d.dynQuery)
+	}
 
 	for i := range batch {
 		req := types.BatchStatementRequest{}
 		req.Statement = &d.query
 		if d.dynQuery != nil {
-			query, err := batch.TryInterpolatedString(i, d.dynQuery)
+			query, err := dynQueryExec.TryString(i)
 			if err != nil {
 				return nil, fmt.Errorf("query interpolation error: %w", err)
 			}

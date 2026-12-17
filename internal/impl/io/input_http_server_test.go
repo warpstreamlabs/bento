@@ -1411,3 +1411,108 @@ http_server:
 	assert.Equal(t, "200 OK", resp.Status)
 	assert.Equal(t, "foo", resp.Header.Get("Access-Control-Allow-Origin"))
 }
+
+func TestHTTPSyncResponseMultipartPerPartContentType(t *testing.T) {
+	tCtx, done := context.WithTimeout(context.Background(), time.Minute)
+	defer done()
+
+	t.Parallel()
+
+	reg := apiRegGorillaMutWrapper{mut: mux.NewRouter()}
+	mgr, err := manager.New(manager.ResourceConfig{}, manager.OptSetAPIReg(reg))
+	require.NoError(t, err)
+
+	conf := parseYAMLInputConf(t, `
+http_server:
+  path: /testpost
+  sync_response:
+    headers:
+      content-type: '${! meta("ct").not_null() }'
+`)
+
+	h, err := mgr.NewInput(conf)
+	require.NoError(t, err)
+
+	server := httptest.NewServer(reg.mut)
+	t.Cleanup(func() {
+		server.Close()
+	})
+
+	input := []string{`one`, `two`, `three`}
+	// The second part has no content type metadata, which fails only its own
+	// interpolation and falls back to content sniffing.
+	output := []struct {
+		body, ct string
+	}{
+		{`first`, "text/a"},
+		{`second`, ""},
+		{`third`, "text/c"},
+	}
+
+	type respPart struct{ body, ct string }
+	resultChan := make(chan []respPart, 1)
+
+	go func() {
+		hdr, body, err := createMultipart(input, "application/octet-stream")
+		if !assert.NoError(t, err) {
+			resultChan <- nil
+			return
+		}
+
+		res, err := http.Post(server.URL+"/testpost", hdr, bytes.NewReader(body))
+		if !assert.NoError(t, err) {
+			resultChan <- nil
+			return
+		}
+		defer res.Body.Close()
+		assert.Equal(t, 200, res.StatusCode)
+
+		_, params, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+		assert.NoError(t, err)
+
+		var parts []respPart
+		mr := multipart.NewReader(res.Body, params["boundary"])
+		for {
+			p, err := mr.NextPart()
+			if err == io.EOF {
+				break
+			}
+			if !assert.NoError(t, err) {
+				break
+			}
+			b, err := io.ReadAll(p)
+			assert.NoError(t, err)
+			parts = append(parts, respPart{string(b), p.Header.Get("Content-Type")})
+		}
+		resultChan <- parts
+	}()
+
+	var ts message.Transaction
+	select {
+	case ts = <-h.TransactionChan():
+		for i, o := range output {
+			ts.Payload.Get(i).SetBytes([]byte(o.body))
+			if o.ct != "" {
+				ts.Payload.Get(i).MetaSetMut("ct", o.ct)
+			}
+		}
+		require.NoError(t, transaction.SetAsResponse(ts.Payload))
+	case <-time.After(time.Second):
+		t.Fatal("Timed out waiting for message")
+	}
+	require.NoError(t, ts.Ack(tCtx, nil))
+
+	select {
+	case parts := <-resultChan:
+		require.Len(t, parts, 3)
+		assert.Equal(t, respPart{"first", "text/a"}, parts[0])
+		assert.Equal(t, "second", parts[1].body)
+		assert.Equal(t, http.DetectContentType([]byte(parts[1].body)), parts[1].ct)
+		assert.Equal(t, respPart{"third", "text/c"}, parts[2])
+	case <-time.After(5 * time.Second):
+		t.Fatal("Timed out waiting for response")
+	}
+
+	h.TriggerStopConsuming()
+	require.NoError(t, h.WaitForClose(tCtx))
+}

@@ -170,10 +170,15 @@ func (r *RequestCreator) body(refBatch service.MessageBatch) (body io.Reader, ov
 	buf := &bytes.Buffer{}
 	writer := multipart.NewWriter(buf)
 
+	var contentTypeExec *service.MessageBatchInterpolationExecutor
+	if v, exists := r.headers["Content-Type"]; exists {
+		contentTypeExec = refBatch.InterpolationExecutor(v)
+	}
+
 	for i, p := range refBatch {
 		contentType := "application/octet-stream"
-		if v, exists := r.headers["Content-Type"]; exists {
-			if contentType, err = refBatch.TryInterpolatedString(i, v); err != nil {
+		if contentTypeExec != nil {
+			if contentType, err = contentTypeExec.TryString(i); err != nil {
 				err = fmt.Errorf("content-type interpolation error: %w", err)
 				return
 			}
