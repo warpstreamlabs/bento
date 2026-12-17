@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Jeffail/gabs/v2"
+	"github.com/dustin/go-humanize"
 )
 
 // Type represents a discrete value type supported by Bloblang queries.
@@ -293,6 +294,31 @@ func IGetTimestamp(v any) (time.Time, error) {
 		return time.Parse(time.RFC3339Nano, t)
 	}
 	return time.Time{}, NewTypeError(v, TNumber, TString)
+}
+
+// IGetByteSize takes a boxed value and attempts to extract the number of bytes
+// it represents.
+//
+// If v is a string, it is parsed as a human-readable byte size (such as 42KiB
+// or 2GB) using [humanize.ParseBytes]. Otherwise, v is coerced into a uint64
+// via [IGetUInt].
+func IGetByteSize(v any) (uint64, error) {
+	s, ok := v.(string)
+	if !ok {
+		// fallback to checking if it's a numeric type
+		return IGetUInt(v)
+	}
+
+	// TODO(gregfurman): Copy and adapt Go's internal [runtime.parseByteCount](https://github.com/golang/go/blob/master/src/runtime/string.go#L422)
+	// which doesn't accept fractional units (e.g 1.5GiB) instead of relying on the go-humanize package here.
+	//
+	// "A little copying is better than a little dependency." - Rob Pike
+	n, err := humanize.ParseBytes(s)
+	if _, isNumErr := errors.AsType[*strconv.NumError](err); isNumErr {
+		return 0, fmt.Errorf("expected a number of bytes with an optional unit such as 42KiB or 2GB, got %q", s)
+	}
+
+	return n, err
 }
 
 // IIsNull returns whether a bloblang type is null, this includes Delete and
