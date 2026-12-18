@@ -137,7 +137,9 @@ func (w *fileWriter) Write(ctx context.Context, msg *service.Message) error {
 		return w.writeTo(w.handle, msg)
 	}
 	if w.handle != nil {
-		if err := w.handle.Close(); err != nil {
+		err := w.handle.Close()
+		w.handle = nil
+		if err != nil {
 			return err
 		}
 	}
@@ -172,10 +174,9 @@ func (w *fileWriter) Write(ctx context.Context, msg *service.Message) error {
 
 	if w.appendMode {
 		w.handle = handle
-	} else {
-		_ = handle.Close()
+		return nil
 	}
-	return nil
+	return handle.Close()
 }
 
 func (w *fileWriter) Close(ctx context.Context) error {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/warpstreamlabs/bento/public/bloblang"
 )
@@ -94,6 +95,22 @@ func Test_Diff__shouldReturnDiff(t *testing.T) {
 			},
 		},
 
+		{
+			"should detect change of type",
+			map[string]any{"summary": 1},
+			map[string]any{"summary": "1"},
+			[]map[string]any{
+				{"Type": "update", "Path": []string{"summary"}, "From": 1, "To": "1"},
+			},
+		},
+		{
+			"should detect change from array to string",
+			map[string]any{"summary": []any{"a"}},
+			map[string]any{"summary": "a"},
+			[]map[string]any{
+				{"Type": "update", "Path": []string{"summary"}, "From": []any{"a"}, "To": "a"},
+			},
+		},
 		{
 			"should detect removal",
 			map[string]any{"summary": "a"},
@@ -264,4 +281,18 @@ root = this.input.patch(this.changelog)
 	fmt.Println(string(jsonBytes))
 
 	assert.Equal(t, arg.Expected, res)
+}
+
+func Test_Patch__shouldNotPanicOnArrayCreate(t *testing.T) {
+	exe, err := bloblang.Parse(`root = this.before.patch(this.before.diff(this.after))`)
+	require.NoError(t, err)
+
+	assert.NotPanics(t, func() {
+		_, err = exe.Query(map[string]any{
+			"before": map[string]any{"tags": []any{"a"}},
+			"after":  map[string]any{"tags": []any{"a", "b"}},
+		})
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to apply changelog")
 }

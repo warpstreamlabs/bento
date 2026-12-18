@@ -613,6 +613,9 @@ func slice[T any](data []T, start, end, step *int64) ([]T, error) {
 	startIdx, endIdx, stepVal := normalizeSliceBounds(length, start, end, step)
 
 	if stepVal == 1 {
+		if startIdx >= endIdx {
+			return data[:0:0], nil
+		}
 		return data[startIdx:endIdx], nil
 	}
 
@@ -654,6 +657,19 @@ func sliceArray(arr []any, start, end, step *int64) ([]any, error) {
 	return slice(arr, start, end, step)
 }
 
+// clampSliceIndex resolves a possibly negative slice index against length and
+// clamps it into the range that is valid for the direction of iteration:
+// [0, length] for a positive step and [-1, length-1] for a negative step.
+func clampSliceIndex(idx, length, step int64) int64 {
+	if idx < 0 {
+		idx += length
+	}
+	if step > 0 {
+		return min(max(idx, 0), length)
+	}
+	return min(max(idx, -1), length-1)
+}
+
 func normalizeSliceBounds(length int64, start, end, step *int64) (startIdx, endIdx, stepVal int64) {
 	stepVal = 1 // default
 	if step != nil {
@@ -667,13 +683,7 @@ func normalizeSliceBounds(length int64, start, end, step *int64) (startIdx, endI
 			startIdx = length - 1
 		}
 	} else {
-		startIdx = *start
-		if startIdx < 0 {
-			startIdx = max(length+startIdx, 0)
-		}
-		if stepVal > 0 {
-			startIdx = min(startIdx, length)
-		}
+		startIdx = clampSliceIndex(*start, length, stepVal)
 	}
 
 	if end == nil {
@@ -683,13 +693,7 @@ func normalizeSliceBounds(length int64, start, end, step *int64) (startIdx, endI
 			endIdx = -1
 		}
 	} else {
-		endIdx = *end
-		if endIdx < 0 {
-			endIdx = max(length+endIdx, -1)
-		}
-		if stepVal > 0 {
-			endIdx = min(endIdx, length)
-		}
+		endIdx = clampSliceIndex(*end, length, stepVal)
 	}
 
 	return startIdx, endIdx, stepVal
