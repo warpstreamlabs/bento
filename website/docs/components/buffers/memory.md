@@ -33,7 +33,7 @@ buffer:
     batch_policy:
       enabled: false
       count: 0
-      byte_size: 0
+      byte_size: "0"
       period: ""
       jitter: 0
       check: ""
@@ -51,7 +51,7 @@ buffer:
     batch_policy:
       enabled: false
       count: 0
-      byte_size: 0
+      byte_size: "0"
       period: ""
       jitter: 0
       check: ""
@@ -127,8 +127,8 @@ Default: `0`
 An amount of bytes at which the batch should be flushed. If `0` disables size based batching.
 
 
-Type: `int`  
-Default: `0`  
+Type: `string`  
+Default: `"0"`  
 
 ### `batch_policy.period`
 

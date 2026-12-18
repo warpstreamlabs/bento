@@ -1,9 +1,8 @@
 package pure
 
 import (
-	"github.com/dustin/go-humanize"
-
 	"github.com/warpstreamlabs/bento/internal/bloblang/query"
+	"github.com/warpstreamlabs/bento/internal/value"
 	"github.com/warpstreamlabs/bento/public/bloblang"
 )
 
@@ -29,7 +28,7 @@ func init() {
 			),
 		func(args *bloblang.ParsedParams) (bloblang.Method, error) {
 			return bloblang.StringMethod(func(s string) (any, error) {
-				return humanize.ParseBytes(s)
+				return value.IGetByteSize(s)
 			}), nil
 		}); err != nil {
 		panic(err)

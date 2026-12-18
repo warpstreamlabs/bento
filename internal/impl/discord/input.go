@@ -37,7 +37,7 @@ func inputConfig() *service.ConfigSpec {
 			service.NewAutoRetryNacksToggleField(),
 
 			// Deprecated
-			service.NewDurationField("poll_period").
+			service.NewStringField("poll_period").
 				Description("The length of time (as a duration string) to wait between each poll for backlogged messages. This field can be set empty, in which case requests are made at the limit set by the rate limit. This field also supports cron expressions.").
 				Default("1m").
 				Deprecated(),
