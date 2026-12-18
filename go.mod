@@ -106,7 +106,7 @@ require (
 	github.com/jcmturner/gokrb5/v8 v8.4.4
 	github.com/jhump/protoreflect v1.15.6
 	github.com/jmespath/go-jmespath v0.4.0
-	github.com/klauspost/compress v1.20.3
+	github.com/klauspost/compress v1.20.5
 	github.com/klauspost/pgzip v1.2.6
 	github.com/knights-analytics/hugot v0.8.3
 	github.com/lib/pq v1.10.9
@@ -146,7 +146,7 @@ require (
 	github.com/redis/go-redis/v9 v9.18.0
 	github.com/rickb777/period v1.0.7
 	github.com/robfig/cron/v3 v3.0.1
-	github.com/s2-streamstore/s2-sdk-go v0.13.3
+	github.com/s2-streamstore/s2-sdk-go v0.32.0
 	github.com/segmentio/ksuid v1.0.4
 	github.com/sijms/go-ora/v2 v2.8.22
 	github.com/sirupsen/logrus v1.9.4
