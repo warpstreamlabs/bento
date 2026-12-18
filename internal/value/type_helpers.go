@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Jeffail/gabs/v2"
@@ -274,16 +275,12 @@ func IGetTimestamp(v any) (time.Time, error) {
 	case uint64:
 		return time.Unix(int64(t), 0), nil
 	case float64:
-		fint := math.Trunc(t)
-		fdec := t - fint
-		return time.Unix(int64(fint), int64(fdec*1e9)), nil
+		return floatToTimestamp(t), nil
 	case json.Number:
 		if i, err := t.Int64(); err == nil {
 			return time.Unix(i, 0), nil
 		} else if f, err := t.Float64(); err == nil {
-			fint := math.Trunc(f)
-			fdec := f - fint
-			return time.Unix(int64(fint), int64(fdec*1e9)), nil
+			return floatToTimestamp(f), nil
 		} else {
 			return time.Time{}, fmt.Errorf("failed to parse value '%v' as number", v)
 		}
@@ -293,6 +290,34 @@ func IGetTimestamp(v any) (time.Time, error) {
 		return time.Parse(time.RFC3339Nano, t)
 	}
 	return time.Time{}, NewTypeError(v, TNumber, TString)
+}
+
+// floatToTimestamp interprets a float as a unix timestamp in seconds. The
+// fractional part is derived from the shortest decimal representation of the
+// float rather than by binary arithmetic, which avoids precision loss such as
+// 1761048000.123 being interpreted with 122999906 nanoseconds.
+func floatToTimestamp(f float64) time.Time {
+	s := strconv.FormatFloat(f, 'f', -1, 64)
+	intStr, fracStr, _ := strings.Cut(s, ".")
+	secs, err := strconv.ParseInt(intStr, 10, 64)
+	if err != nil {
+		fint := math.Trunc(f)
+		fdec := f - fint
+		return time.Unix(int64(fint), int64(fdec*1e9))
+	}
+
+	var nsecs int64
+	if fracStr != "" {
+		if len(fracStr) > 9 {
+			fracStr = fracStr[:9]
+		}
+		fracStr += strings.Repeat("0", 9-len(fracStr))
+		nsecs, _ = strconv.ParseInt(fracStr, 10, 64)
+		if strings.HasPrefix(s, "-") {
+			nsecs = -nsecs
+		}
+	}
+	return time.Unix(secs, nsecs)
 }
 
 // IIsNull returns whether a bloblang type is null, this includes Delete and
