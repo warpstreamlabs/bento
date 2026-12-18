@@ -1,6 +1,7 @@
 package value
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -68,6 +69,27 @@ func TestIToInt(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, test.out, i)
 		}
+	}
+}
+
+func TestIGetTimestamp(t *testing.T) {
+	for _, test := range []struct {
+		in    any
+		secs  int64
+		nsecs int64
+	}{
+		{in: int64(1761048000), secs: 1761048000},
+		{in: 1761048000.0, secs: 1761048000},
+		{in: 1761048000.123, secs: 1761048000, nsecs: 123000000},
+		{in: 1597405526.123456, secs: 1597405526, nsecs: 123456000},
+		{in: 0.5, secs: 0, nsecs: 500000000},
+		{in: -1.5, secs: -2, nsecs: 500000000},
+		{in: json.Number("1761048000.123"), secs: 1761048000, nsecs: 123000000},
+	} {
+		ts, err := IGetTimestamp(test.in)
+		require.NoError(t, err, "value: %v", test.in)
+		assert.Equal(t, test.secs, ts.Unix(), "value: %v", test.in)
+		assert.Equal(t, test.nsecs, int64(ts.Nanosecond()), "value: %v", test.in)
 	}
 }
 

@@ -103,6 +103,12 @@ func TestTimestampMethods(t *testing.T) {
 			output:  "2020-Aug-14 11:45:26.123456",
 		},
 		{
+			name:    "check ts_format unix float millis precision",
+			mapping: `root = this.ts_format("2006-01-02T15:04:05.000Z", "UTC")`,
+			input:   1761048000.123,
+			output:  "2025-10-21T12:00:00.123Z",
+		},
+		{
 			name:    "check ts_format unix",
 			mapping: `root = 1597405526.ts_format("2006-Jan-02 15:04:05", "UTC")`,
 			output:  "2020-Aug-14 11:45:26",
