@@ -28,6 +28,7 @@ All notable changes to this project will be documented in this file.
  - The `diff` bloblang method now reports a field whose type changed (e.g. `1` to `"1"`) as an `update` instead of failing with `types do not match` @joshazmy
  - `grpc_client` input with `rpc_type: bidi` now returns the server's error when a stream fails, instead of hiding it and leaving a goroutine behind on each reconnect @ilyalavrenov
  - Processor and output spans of failed messages now set the span status to `Error`, so tracing backends such as Jaeger and Grafana Tempo show them as errors @piratecarrot
+ - `sftp` input with `watcher` and `delete_on_finish` now deletes the last consumed file straight away instead of only once another file appears
 
 ## 1.23.0 - 2026-11-16
 
