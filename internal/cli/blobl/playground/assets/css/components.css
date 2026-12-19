@@ -290,10 +290,6 @@ body.embedded .status-badge {
   color: var(--bento-error);
 }
 
-.output.json-formatted {
-  white-space: pre;
-}
-
 /* Error Messages */
 .error-message {
   background: var(--bento-error-bg);
@@ -329,61 +325,6 @@ body.embedded .status-badge {
   margin-top: 8px;
   font-size: var(--bento-font-size-sm);
   white-space: pre-wrap;
-}
-
-/* JSON Syntax Highlighting */
-.output .json-key {
-  color: var(--bento-text-highlight);
-  font-weight: 600;
-}
-
-.output .json-string {
-  color: var(--bento-success);
-  font-weight: 500;
-}
-
-.output .json-number {
-  color: var(--bento-bg-highlight);
-  font-weight: 500;
-}
-
-.output .json-boolean {
-  color: var(--bento-text-heading);
-  font-weight: 600;
-}
-
-.output .json-null {
-  color: var(--bento-text-muted);
-  font-style: italic;
-}
-
-.output .json-punctuation {
-  color: var(--bento-text-heading);
-}
-
-/* Dark mode JSON syntax highlighting - Monokai colors */
-[data-theme="dark"] .output .json-string {
-  color: var(--bento-monokai-string);
-}
-
-[data-theme="dark"] .output .json-number {
-  color: var(--bento-monokai-constant);
-}
-
-[data-theme="dark"] .output .json-null {
-  color: var(--bento-monokai-constant);
-}
-
-[data-theme="dark"] .output .json-key {
-  color: var(--bento-monokai-keyword);
-}
-
-[data-theme="dark"] .output .json-boolean {
-  color: var(--bento-monokai-constant);
-}
-
-[data-theme="dark"] .output .json-punctuation {
-  color: var(--bento-monokai-keyword);
 }
 
 /* Dark Mode Toggle with Peek Effect */

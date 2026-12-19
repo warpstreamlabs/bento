@@ -209,6 +209,11 @@
   font-weight: 500 !important;
 }
 
+[data-theme="dark"] #aceInput .ace_variable,
+[data-theme="dark"] #aceOutput .ace_variable {
+  color: var(--bento-monokai-keyword) !important;
+}
+
 [data-theme="dark"] .ace-bento .ace_comment {
   color: var(--bento-monokai-comment) !important;
   font-style: italic !important;

@@ -88,7 +88,7 @@ func (r *Runner) Run(exec *mapping.Executor, rawInput, prettyOutput bool, input 
 	var resultStr string
 	switch t := result.(type) {
 	case string:
-		resultStr = t
+		resultStr = string(gabs.Wrap(t).EncodeJSON())
 	case []byte:
 		resultStr = string(t)
 	case value.Delete:
@@ -118,8 +118,14 @@ func (r *Runner) Run(exec *mapping.Executor, rawInput, prettyOutput bool, input 
 }
 
 // executeMapping compiles and executes a Bloblang mapping against JSON input.
-func executeMapping(env *bloblang.Environment, input, mapping string) *ExecutionResult {
-	result := &ExecutionResult{}
+func executeMapping(env *bloblang.Environment, input, mapping string) (result *ExecutionResult) {
+	result = &ExecutionResult{}
+	defer func() {
+		if r := recover(); r != nil {
+			s := fmt.Sprintf("execution panicked: %v", r)
+			result = &ExecutionResult{MappingError: &s}
+		}
+	}()
 
 	if input == "" {
 		s := "Input JSON string cannot be empty"
