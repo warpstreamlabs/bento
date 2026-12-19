@@ -5,12 +5,17 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased - TBD
 
+### Added
+
+ - `gcp_bigquery` output field `job_project`, to create load jobs in a different project from the one holding the dataset, for example to use another project's slot reservation @Shareed2k
+
 ### Changed
 
  - upgrade `opensearch-go` from `v4.5.0` to `v5.2.1` @pcbeingused333
 
 ### Fixed
 
+ - The `file` output with the `all-bytes` codec now returns the error from closing the file instead of acknowledging the message when the close fails
  - `json_schema` processor now accepts `https://` URLs in `schema_path` @Omar1H1
  - `opensearch` output now cancels in-flight bulk requests triggered mid-batch when the batch context is cancelled @pcbeingused333
  - `open_telemetry_collector` and `jaeger` tracers now follow an incoming parent span's sampling decision, applying the configured ratio only to root spans @piratecarrot
@@ -19,6 +24,10 @@ All notable changes to this project will be documented in this file.
  - `mqtt` input no longer leaves a connection open each time it reconnects after a failed subscription, such as one with an invalid topic filter (`a/#/b`) or a `qos` above 2 @triswell
  - `fallback` output no longer panics with `send on closed channel` when an output fails a batch while the stream is shutting down @weird-oecophylla
  - `schema_registry_encode` no longer copies the whole batch for every message when resolving the subject @weichong-allium
+ - The `patch` bloblang method now returns an error instead of panicking and crashing the process when a changelog adds an element to an array @joshazmy
+ - The `diff` bloblang method now reports a field whose type changed (e.g. `1` to `"1"`) as an `update` instead of failing with `types do not match` @joshazmy
+ - `grpc_client` input with `rpc_type: bidi` now returns the server's error when a stream fails, instead of hiding it and leaving a goroutine behind on each reconnect @ilyalavrenov
+ - Processor and output spans of failed messages now set the span status to `Error`, so tracing backends such as Jaeger and Grafana Tempo show them as errors @piratecarrot
  - SQL components with the `clickhouse` driver no longer drop the password when rewriting an old-style `tcp://` DSN @pcbeingused333
 
 ## 1.23.0 - 2026-11-16
@@ -47,6 +56,7 @@ All notable changes to this project will be documented in this file.
  - `aws_kinesis_firehose` output includes a check to ensure request payload size is <4MiB @alecmerdler
  - `nsq` input no longer keeps consumed messages in memory until shutdown which was causing unbounded memory usage @mwchatten
  - `http` processor now sends its requests with the processing context, so a forced stop of the stream ends their rate limit waits instead of leaving them to retry forever @weird-oecophylla
+ - `aws_dynamodb_partiql` processor no longer panics when `args_mapping` deletes the message or when a statement fails without an error message; the former now returns an error
 
 ## 1.22.0 - 2026-10-09
 
