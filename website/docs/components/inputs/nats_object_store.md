@@ -51,6 +51,8 @@ input:
     urls: [] # No default (required)
     bucket: my_bucket # No default (required)
     auto_replay_nacks: true
+    ignore_deletes: false
+    meta_only: false
     tls:
       enabled: false
       skip_cert_verify: false
@@ -86,6 +88,8 @@ This input adds the following metadata fields to each message:
 - nats_object_store_deleted
 
 ```
+
+When an object is deleted, a message with an empty body is emitted, with `nats_object_store_deleted` set to `true`. Set `ignore_deletes` to skip these messages.
 
 ### Connection Name
 
@@ -164,6 +168,22 @@ Whether messages that are rejected (nacked) at the output level should be automa
 
 Type: `bool`  
 Default: `true`  
+
+### `ignore_deletes`
+
+Do not emit messages for deleted objects.
+
+
+Type: `bool`  
+Default: `false`  
+
+### `meta_only`
+
+Emit only the metadata of each object, with an empty message body, without fetching the object content.
+
+
+Type: `bool`  
+Default: `false`  
 
 ### `tls`
 

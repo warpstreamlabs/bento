@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+ - `nats_object_store` input fields `ignore_deletes` and `meta_only` @Jelly-RayTian
  - `gcp_bigquery` output field `job_project`, to create load jobs in a different project from the one holding the dataset, for example to use another project's slot reservation @Shareed2k
 
 ### Changed
@@ -15,6 +16,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+ - `nats_object_store` input now emits a message for a deleted object, with an empty body and `nats_object_store_deleted` set to `true`, instead of failing to read it @Jelly-RayTian
  - The `file` output with the `all-bytes` codec now returns the error from closing the file instead of acknowledging the message when the close fails
  - `json_schema` processor now accepts `https://` URLs in `schema_path` @Omar1H1
  - `opensearch` output now cancels in-flight bulk requests triggered mid-batch when the batch context is cancelled @pcbeingused333
