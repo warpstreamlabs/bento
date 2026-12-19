@@ -40,11 +40,16 @@ func init() {
 				return nil, policy, 0, err
 			}
 
+			maxInFlight, err := conf.FieldMaxInFlight()
+			if err != nil {
+				return nil, policy, 0, err
+			}
+
 			return &Output{
 				inner:  nil, // Will be instantiated during `Connect`
 				config: config,
 				logger: r.Logger(),
-			}, policy, config.MaxInFlight, nil
+			}, policy, maxInFlight, nil
 		},
 	); err != nil {
 		panic(err)
@@ -181,11 +186,6 @@ func newOutputConfig(conf *service.ParsedConfig) (*s2bentobox.OutputConfig, erro
 		return nil, err
 	}
 
-	maxInFlight, err := conf.FieldMaxInFlight()
-	if err != nil {
-		return nil, err
-	}
-
 	var fencingToken *string
 
 	if conf.Contains(fencingTokenField) {
@@ -207,7 +207,6 @@ func newOutputConfig(conf *service.ParsedConfig) (*s2bentobox.OutputConfig, erro
 		Config:       config,
 		Stream:       stream,
 		FencingToken: fencingToken,
-		MaxInFlight:  maxInFlight,
 	}, nil
 }
 
