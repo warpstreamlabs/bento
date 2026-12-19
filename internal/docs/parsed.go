@@ -17,8 +17,19 @@ func (f FieldSpec) ParsedConfigFromAny(v any) (pConf *ParsedConfig, err error) {
 	case *yaml.Node:
 		pConf.line = &t.Line
 		pConf.generic, err = f.YAMLToValue(t, ToValueConfig{})
+		if err == nil && len(f.Children) > 0 {
+			pConf.provided = providedForFieldYAML(f, t)
+		}
 	default:
+		// The provided fields are recorded before parsing, as parsing adds
+		// default values to the source map.
+		if len(f.Children) > 0 {
+			pConf.provided = providedForFieldAny(f, v)
+		}
 		pConf.generic, err = f.AnyToValue(v, ToValueConfig{})
+		if err != nil {
+			pConf.provided = nil
+		}
 	}
 	return
 }
@@ -29,10 +40,206 @@ func (f FieldSpecs) ParsedConfigFromAny(v any) (pConf *ParsedConfig, err error) 
 	case *yaml.Node:
 		pConf.line = &t.Line
 		pConf.generic, err = f.YAMLToMap(t, ToValueConfig{})
+		if err == nil {
+			pConf.provided = providedFromYAML(f, t)
+		}
 	default:
+		// The provided fields are recorded before parsing, as parsing adds
+		// default values to the source map.
+		if m, ok := v.(map[string]any); ok {
+			pConf.provided = providedFromAny(f, m)
+		}
 		pConf.generic, err = f.AnyToMap(v, ToValueConfig{})
+		if err != nil {
+			pConf.provided = nil
+		}
 	}
 	return
+}
+
+// providedFromYAML builds a map mirroring the fields that were explicitly
+// present in a YAML mapping node, recursing into object fields so that
+// nested fields are only marked as provided when they were also set
+// explicitly. Values are existence markers only; default values that were
+// added during parsing are not included.
+func providedFromYAML(f FieldSpecs, node *yaml.Node) map[string]any {
+	node = unwrapDocumentNode(node)
+	provided := map[string]any{}
+	if node == nil || node.Kind != yaml.MappingNode {
+		return provided
+	}
+
+	specsMap := map[string]FieldSpec{}
+	for _, field := range f {
+		specsMap[field.Name] = field
+	}
+
+	for _, pair := range resolveMergeKeys(node) {
+		fieldName := pair.key.Value
+		if _, exists := provided[fieldName]; exists {
+			continue
+		}
+		if spec, exists := specsMap[fieldName]; exists {
+			provided[fieldName] = providedForFieldYAML(spec, pair.value)
+		} else {
+			provided[fieldName] = struct{}{}
+		}
+	}
+	return provided
+}
+
+// providedForFieldYAML builds the provided-fields mirror for a single field
+// value. Fields with children are mirrored by recursing into those children
+// wherever the field kind carries them: the value itself for objects, each
+// element for arrays and arrays of arrays, and each value for maps. Anything
+// else is an existence marker.
+func providedForFieldYAML(spec FieldSpec, node *yaml.Node) any {
+	if len(spec.Children) == 0 || node == nil {
+		return struct{}{}
+	}
+	switch spec.Kind {
+	case KindArray:
+		if node.Kind != yaml.SequenceNode {
+			return struct{}{}
+		}
+		items := make([]any, len(node.Content))
+		for i, item := range node.Content {
+			if item.Kind == yaml.MappingNode {
+				items[i] = providedFromYAML(spec.Children, item)
+			} else {
+				items[i] = struct{}{}
+			}
+		}
+		return items
+	case Kind2DArray:
+		if node.Kind != yaml.SequenceNode {
+			return struct{}{}
+		}
+		outer := make([]any, len(node.Content))
+		for i, inner := range node.Content {
+			if inner.Kind != yaml.SequenceNode {
+				outer[i] = struct{}{}
+				continue
+			}
+			items := make([]any, len(inner.Content))
+			for j, item := range inner.Content {
+				if item.Kind == yaml.MappingNode {
+					items[j] = providedFromYAML(spec.Children, item)
+				} else {
+					items[j] = struct{}{}
+				}
+			}
+			outer[i] = items
+		}
+		return outer
+	case KindMap:
+		if node.Kind != yaml.MappingNode {
+			return struct{}{}
+		}
+		values := map[string]any{}
+		for _, pair := range resolveMergeKeys(node) {
+			if pair.value.Kind == yaml.MappingNode {
+				values[pair.key.Value] = providedFromYAML(spec.Children, pair.value)
+			} else {
+				values[pair.key.Value] = struct{}{}
+			}
+		}
+		return values
+	default:
+		if spec.Type == FieldTypeObject && node.Kind == yaml.MappingNode {
+			return providedFromYAML(spec.Children, node)
+		}
+		return struct{}{}
+	}
+}
+
+// providedFromAny builds a map mirroring the fields that were explicitly
+// present in a generic map value, following the same rules as
+// providedFromYAML.
+func providedFromAny(f FieldSpecs, m map[string]any) map[string]any {
+	provided := map[string]any{}
+
+	specsMap := map[string]FieldSpec{}
+	for _, field := range f {
+		specsMap[field.Name] = field
+	}
+
+	for fieldName, fieldValue := range m {
+		if spec, exists := specsMap[fieldName]; exists {
+			provided[fieldName] = providedForFieldAny(spec, fieldValue)
+		} else {
+			provided[fieldName] = struct{}{}
+		}
+	}
+	return provided
+}
+
+// providedForFieldAny builds the provided-fields mirror for a single field
+// value, following the same rules as providedForFieldYAML.
+func providedForFieldAny(spec FieldSpec, v any) any {
+	if len(spec.Children) == 0 {
+		return struct{}{}
+	}
+	switch spec.Kind {
+	case KindArray:
+		list, ok := v.([]any)
+		if !ok {
+			return struct{}{}
+		}
+		items := make([]any, len(list))
+		for i, item := range list {
+			if childMap, ok := item.(map[string]any); ok {
+				items[i] = providedFromAny(spec.Children, childMap)
+			} else {
+				items[i] = struct{}{}
+			}
+		}
+		return items
+	case Kind2DArray:
+		list, ok := v.([]any)
+		if !ok {
+			return struct{}{}
+		}
+		outer := make([]any, len(list))
+		for i, inner := range list {
+			innerList, ok := inner.([]any)
+			if !ok {
+				outer[i] = struct{}{}
+				continue
+			}
+			items := make([]any, len(innerList))
+			for j, item := range innerList {
+				if childMap, ok := item.(map[string]any); ok {
+					items[j] = providedFromAny(spec.Children, childMap)
+				} else {
+					items[j] = struct{}{}
+				}
+			}
+			outer[i] = items
+		}
+		return outer
+	case KindMap:
+		valueMap, ok := v.(map[string]any)
+		if !ok {
+			return struct{}{}
+		}
+		values := map[string]any{}
+		for key, val := range valueMap {
+			if childMap, ok := val.(map[string]any); ok {
+				values[key] = providedFromAny(spec.Children, childMap)
+			} else {
+				values[key] = struct{}{}
+			}
+		}
+		return values
+	default:
+		if spec.Type == FieldTypeObject {
+			if childMap, ok := v.(map[string]any); ok {
+				return providedFromAny(spec.Children, childMap)
+			}
+		}
+		return struct{}{}
+	}
 }
 
 // ParsedConfig represents a plugin configuration that has been validated and
@@ -41,7 +248,12 @@ func (f FieldSpecs) ParsedConfigFromAny(v any) (pConf *ParsedConfig, err error) 
 type ParsedConfig struct {
 	hiddenPath []string
 	generic    any
-	line       *int
+	// provided mirrors the structure of generic but only contains fields
+	// that were explicitly set in the source config, without any default
+	// values added during parsing. It is nil for parsed configs that were
+	// constructed programmatically rather than from a source config.
+	provided any
+	line     *int
 }
 
 func (p *ParsedConfig) Raw() any {
@@ -83,10 +295,34 @@ func (p *ParsedConfig) FullDotPath(path ...string) string {
 }
 
 // Contains checks whether the parsed config contains a given field identified
-// by its name.
+// by its name. A field that was not set in the source config is not
+// considered to be contained, even when a default value was added for it
+// during parsing.
 func (p *ParsedConfig) Contains(path ...string) bool {
+	if p.provided != nil {
+		gObj := gabs.Wrap(p.provided).S(p.hiddenPath...)
+		if gObj == nil {
+			return false
+		}
+		return gObj.Exists(path...)
+	}
 	gObj := gabs.Wrap(p.generic).S(p.hiddenPath...)
 	return gObj.Exists(path...)
+}
+
+// providedAt returns the provided-fields value at a path within the parsed
+// config, following the same hidden path rules as Field. The second return
+// value is false when no provided-fields record exists for the path, in which
+// case child configs keep the Contains fallback behaviour.
+func (p *ParsedConfig) providedAt(path ...string) (any, bool) {
+	if p.provided == nil {
+		return nil, false
+	}
+	gObj := gabs.Wrap(p.provided).S(p.hiddenPath...)
+	if gObj == nil || !gObj.Exists(path...) {
+		return nil, false
+	}
+	return gObj.S(path...).Data(), true
 }
 
 // FieldAny accesses a field from the parsed config by its name that can assume
@@ -112,11 +348,19 @@ func (p *ParsedConfig) FieldAnyList(path ...string) ([]*ParsedConfig, error) {
 	if !ok {
 		return nil, fmt.Errorf("expected field '%v' to be a list, got %T", p.FullDotPath(path...), v)
 	}
+	var pList []any
+	if pv, ok := p.providedAt(path...); ok {
+		pList, _ = pv.([]any)
+	}
 	sList := make([]*ParsedConfig, len(iList))
 	for i, ev := range iList {
-		sList[i] = &ParsedConfig{
+		child := &ParsedConfig{
 			generic: ev,
 		}
+		if i < len(pList) {
+			child.provided = pList[i]
+		}
+		sList[i] = child
 	}
 	return sList, nil
 }
@@ -134,11 +378,19 @@ func (p *ParsedConfig) FieldAnyMap(path ...string) (map[string]*ParsedConfig, er
 	if !ok {
 		return nil, fmt.Errorf("expected field '%v' to be a string map, got %T", p.FullDotPath(path...), v)
 	}
+	var pMap map[string]any
+	if pv, ok := p.providedAt(path...); ok {
+		pMap, _ = pv.(map[string]any)
+	}
 	sMap := make(map[string]*ParsedConfig, len(iMap))
 	for k, v := range iMap {
-		sMap[k] = &ParsedConfig{
+		child := &ParsedConfig{
 			generic: v,
 		}
+		if pv, ok := pMap[k]; ok {
+			child.provided = pv
+		}
+		sMap[k] = child
 	}
 	return sMap, nil
 }
@@ -416,11 +668,19 @@ func (p *ParsedConfig) FieldObjectList(path ...string) ([]*ParsedConfig, error) 
 	if !ok {
 		return nil, fmt.Errorf("expected field '%v' to be a list, got %T", p.FullDotPath(path...), v)
 	}
+	var pList []any
+	if pv, ok := p.providedAt(path...); ok {
+		pList, _ = pv.([]any)
+	}
 	sList := make([]*ParsedConfig, len(iList))
 	for i, ev := range iList {
-		sList[i] = &ParsedConfig{
+		child := &ParsedConfig{
 			generic: ev,
 		}
+		if i < len(pList) {
+			child.provided = pList[i]
+		}
+		sList[i] = child
 	}
 	return sList, nil
 }
@@ -442,17 +702,29 @@ func (p *ParsedConfig) FieldObjectListOfLists(path ...string) ([][]*ParsedConfig
 		}
 		return nil, fmt.Errorf("expected field '%v' to be a list of object lists, got %T", p.FullDotPath(path...), v)
 	}
+	var pList []any
+	if pv, ok := p.providedAt(path...); ok {
+		pList, _ = pv.([]any)
+	}
 	sList := make([][]*ParsedConfig, len(iList))
 	for i, ev := range iList {
+		var pInner []any
+		if i < len(pList) {
+			pInner, _ = pList[i].([]any)
+		}
 		switch t := ev.(type) {
 		case []*ParsedConfig:
 			sList[i] = t
 		case []any:
 			tmpList := make([]*ParsedConfig, len(t))
 			for j, evv := range t {
-				tmpList[j] = &ParsedConfig{
+				child := &ParsedConfig{
 					generic: evv,
 				}
+				if j < len(pInner) {
+					child.provided = pInner[j]
+				}
+				tmpList[j] = child
 			}
 			sList[i] = tmpList
 		}
@@ -473,11 +745,19 @@ func (p *ParsedConfig) FieldObjectMap(path ...string) (map[string]*ParsedConfig,
 	if !ok {
 		return nil, fmt.Errorf("expected field '%v' to be a map, got %T", p.FullDotPath(path...), v)
 	}
+	var pMap map[string]any
+	if pv, ok := p.providedAt(path...); ok {
+		pMap, _ = pv.(map[string]any)
+	}
 	sMap := make(map[string]*ParsedConfig, len(iMap))
 	for i, ev := range iMap {
-		sMap[i] = &ParsedConfig{
+		child := &ParsedConfig{
 			generic: ev,
 		}
+		if pv, ok := pMap[i]; ok {
+			child.provided = pv
+		}
+		sMap[i] = child
 	}
 	return sMap, nil
 }
