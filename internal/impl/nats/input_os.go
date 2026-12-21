@@ -234,6 +234,10 @@ func (osi *osInput) disconnect() {
 }
 
 func (osi *osInput) newMessageFromObjectInfo(ctx context.Context, object *jetstream.ObjectInfo) (*service.Message, error) {
+	// Deleted objects are emitted with an empty body: Delete purges the
+	// object's chunks and zeroes the size on the delete marker, so the
+	// payload cannot be retrieved afterwards, even with
+	// jetstream.GetObjectShowDeleted.
 	var objectBytes []byte
 	if !osi.metaOnly && !object.Deleted {
 		var err error
