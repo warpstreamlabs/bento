@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/Jeffail/gabs/v2"
 
@@ -482,7 +483,7 @@ func NewIndexMethod(target, indexExpr Function) (Function, error) {
 		var length int64
 		switch t := targetVal.(type) {
 		case string:
-			length = int64(len(t))
+			length = int64(utf8.RuneCountInString(t))
 		case []byte:
 			length = int64(len(t))
 		case []any:
@@ -501,7 +502,7 @@ func NewIndexMethod(target, indexExpr Function) (Function, error) {
 
 		switch t := targetVal.(type) {
 		case string:
-			return string(t[index]), nil
+			return string([]rune(t)[index]), nil
 		case []byte:
 			return t[index], nil
 		case []any:
