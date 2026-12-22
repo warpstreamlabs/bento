@@ -572,7 +572,7 @@ func NewSliceMethod(target, startBound, endBound, stepBound Function) (Function,
 
 		// Validate bounds when step is nil
 		if start != nil && end != nil && step == nil {
-			if *start > *end {
+			if (*start < 0) == (*end < 0) && *start > *end {
 				return nil, fmt.Errorf("lower slice bound (%v) must be lower than upper (%v)", *start, *end)
 			}
 		}

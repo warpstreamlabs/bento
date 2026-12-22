@@ -2559,6 +2559,22 @@ func TestNewSliceMethod(t *testing.T) {
 			expected: []any{"c", "d"},
 		},
 		{
+			name:     "array positive start negative end",
+			target:   []any{"a", "b", "c", "d", "e"},
+			start:    1,
+			end:      -1,
+			step:     nil,
+			expected: []any{"b", "c", "d"},
+		},
+		{
+			name:     "string positive start negative end",
+			target:   "hello",
+			start:    1,
+			end:      -1,
+			step:     nil,
+			expected: "ell",
+		},
+		{
 			name:    "array out of bounds indices",
 			target:  []any{"a", "b", "c", "d", "e"},
 			start:   3,
