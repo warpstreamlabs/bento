@@ -2256,6 +2256,25 @@ func TestNewIndexMethod(t *testing.T) {
 			wantErr: true,
 			errMsg:  "index -5 out of bounds for length 5",
 		},
+		{
+			name:     "string multibyte positive index",
+			target:   "héllo",
+			index:    1,
+			expected: "é",
+		},
+		{
+			name:     "string multibyte negative index",
+			target:   "日本語",
+			index:    -1,
+			expected: "語",
+		},
+		{
+			name:    "string multibyte index out of bounds",
+			target:  "héllo",
+			index:   5,
+			wantErr: true,
+			errMsg:  "index 5 out of bounds for length 5",
+		},
 
 		// Array indexing
 		{
