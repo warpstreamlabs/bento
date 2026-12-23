@@ -9,6 +9,7 @@ All notable changes to this project will be documented in this file.
 
  - `nats_object_store` input fields `ignore_deletes` and `meta_only` @Jelly-RayTian
  - `gcp_bigquery` output field `job_project`, to create load jobs in a different project from the one holding the dataset, for example to use another project's slot reservation @Shareed2k
+ - `update_body_mapping` output field added to `elasticsearch_v2` to enable users to provide bloblang mappings that will form the request body of an update/upsert request @jem-davies
 
 ### Changed
 
