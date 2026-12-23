@@ -126,6 +126,8 @@ func (m *Impl) loop() {
 		}
 
 		sendMsg := m.batcher.Flush(closeNowCtx)
+		// Flush restarts the period, so re-arm the timer from the new lastBatch.
+		nextTimedBatchChan = nil
 		if sendMsg == nil {
 			continue
 		}

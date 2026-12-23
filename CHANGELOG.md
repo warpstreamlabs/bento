@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+ - `nats_object_store` input fields `ignore_deletes` and `meta_only` @Jelly-RayTian
  - `gcp_bigquery` output field `job_project`, to create load jobs in a different project from the one holding the dataset, for example to use another project's slot reservation @Shareed2k
 
 ### Changed
@@ -16,6 +17,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
  - `aws_s3_stream` output now retries a part upload triggered by `max_buffer_period` with the same backoff as size-triggered uploads, instead of aborting the multipart upload on the first failure
+ - `nats_object_store` input now emits a message for a deleted object, with an empty body and `nats_object_store_deleted` set to `true`, instead of failing to read it @Jelly-RayTian
  - The `file` output with the `all-bytes` codec now returns the error from closing the file instead of acknowledging the message when the close fails
  - `json_schema` processor now accepts `https://` URLs in `schema_path` @Omar1H1
  - `opensearch` output now cancels in-flight bulk requests triggered mid-batch when the batch context is cancelled @pcbeingused333
@@ -28,6 +30,7 @@ All notable changes to this project will be documented in this file.
  - The `patch` bloblang method now returns an error instead of panicking and crashing the process when a changelog adds an element to an array @joshazmy
  - The `diff` bloblang method now reports a field whose type changed (e.g. `1` to `"1"`) as an `update` instead of failing with `types do not match` @joshazmy
  - `grpc_client` input with `rpc_type: bidi` now returns the server's error when a stream fails, instead of hiding it and leaving a goroutine behind on each reconnect @ilyalavrenov
+ - An output's `batching.period` now restarts after every flush. A flush on `count` or `byte_size` used to leave the previous period deadline armed, so it fired early and sent a small partial batch
  - Processor and output spans of failed messages now set the span status to `Error`, so tracing backends such as Jaeger and Grafana Tempo show them as errors @piratecarrot
 
 ## 1.23.0 - 2026-11-16
