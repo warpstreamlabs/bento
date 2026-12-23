@@ -16,6 +16,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+ - `opensearch` output no longer sends part of a batch after rejecting an unsupported action @pcbeingused33
  - `nats_object_store` input now emits a message for a deleted object, with an empty body and `nats_object_store_deleted` set to `true`, instead of failing to read it @Jelly-RayTian
  - The `file` output with the `all-bytes` codec now returns the error from closing the file instead of acknowledging the message when the close fails
  - `json_schema` processor now accepts `https://` URLs in `schema_path` @Omar1H1
