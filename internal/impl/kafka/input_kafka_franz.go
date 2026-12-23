@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dustin/go-humanize"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl"
@@ -123,12 +122,12 @@ Finally, it's also possible to specify an explicit offset to consume from by add
 			Version("1.3.0").
 			Default("5m").
 			Advanced()).
-		Field(service.NewStringField("fetch_max_bytes").
+		Field(service.NewByteSizeField("fetch_max_bytes").
 			Description("This sets the maximum amount of bytes a broker will try to send during a fetch. Note that brokers may not obey this limit if it has records larger than this limit. Also note that this client sends a fetch to each broker concurrently, meaning the client will buffer up to `<brokers * max bytes>` worth of memory. Equivalent to Kafka's `fetch.max.bytes` option.").
 			Version("1.3.0").
 			Default("50MiB").
 			Advanced()).
-		Field(service.NewStringField("fetch_max_partition_bytes").
+		Field(service.NewByteSizeField("fetch_max_partition_bytes").
 			Description("Sets the maximum amount of bytes that will be consumed for a single partition in a fetch request. Note that if a single batch is larger than this number, that batch will still be returned so the client can make progress. Equivalent to Kafka's `max.partition.fetch.bytes` option.").
 			Version("1.3.0").
 			Default("1MiB").
@@ -138,7 +137,7 @@ Finally, it's also possible to specify an explicit offset to consume from by add
 			Version("1.3.0").
 			Default("5s").
 			Advanced()).
-		Field(service.NewStringField("broker_read_max_bytes").
+		Field(service.NewByteSizeField("broker_read_max_bytes").
 			Description("broker_read_max_bytes sets the maximum response size that can be read from Kafka.").
 			Advanced().
 			Version("1.21.0").
@@ -403,30 +402,22 @@ func newFranzKafkaReaderFromConfig(conf *service.ParsedConfig, res *service.Reso
 		return nil, err
 	}
 
-	fetchMaxBytesStr, err := conf.FieldString("fetch_max_bytes")
+	fetchMaxBytes, err := conf.FieldByteSize("fetch_max_bytes")
 	if err != nil {
 		return nil, err
 	}
 
-	fetchMaxBytes, err := humanize.ParseBytes(fetchMaxBytesStr)
-	if err != nil {
-		return nil, err
-	}
-	if fetchMaxBytes > uint64(math.MaxInt32) {
+	if fetchMaxBytes > math.MaxInt32 {
 		return nil, fmt.Errorf("invalid fetch_max_bytes, must not exceed %v", math.MaxInt32)
 	}
 	f.fetchMaxBytes = int32(fetchMaxBytes)
 
-	fetchMaxPartitionBytesStr, err := conf.FieldString("fetch_max_partition_bytes")
+	fetchMaxPartitionBytes, err := conf.FieldByteSize("fetch_max_partition_bytes")
 	if err != nil {
 		return nil, err
 	}
 
-	fetchMaxPartitionBytes, err := humanize.ParseBytes(fetchMaxPartitionBytesStr)
-	if err != nil {
-		return nil, err
-	}
-	if fetchMaxPartitionBytes > uint64(math.MaxInt32) {
+	if fetchMaxPartitionBytes > math.MaxInt32 {
 		return nil, fmt.Errorf("invalid fetch_max_partition_bytes, must not exceed %v", math.MaxInt32)
 	}
 	f.fetchMaxPartitionBytes = int32(fetchMaxPartitionBytes)
@@ -435,16 +426,12 @@ func newFranzKafkaReaderFromConfig(conf *service.ParsedConfig, res *service.Reso
 		return nil, err
 	}
 
-	brokerReadMaxBytesStr, err := conf.FieldString("broker_read_max_bytes")
+	brokerReadMaxBytes, err := conf.FieldByteSize("broker_read_max_bytes")
 	if err != nil {
 		return nil, err
 	}
 
-	brokerReadMaxBytes, err := humanize.ParseBytes(brokerReadMaxBytesStr)
-	if err != nil {
-		return nil, err
-	}
-	if brokerReadMaxBytes > uint64(math.MaxInt32) {
+	if brokerReadMaxBytes > math.MaxInt32 {
 		return nil, fmt.Errorf("invalid broker_read_max_bytes, must not exceed %v", math.MaxInt32)
 	}
 	f.brokerReadMaxBytes = int32(brokerReadMaxBytes)

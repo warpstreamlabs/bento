@@ -974,7 +974,7 @@ Type: `object`
 # Examples
 
 batching:
-  byte_size: 5000
+  byte_size: 5Mi
   count: 0
   period: 1s
 
@@ -1006,8 +1006,18 @@ Default: `0`
 An amount of bytes at which the batch should be flushed. If `0` disables size based batching.
 
 
-Type: `int`  
+Type: `string`  
 Default: `0`  
+
+```yml
+# Examples
+
+byte_size: 4Ki
+
+byte_size: 5MiB
+
+byte_size: 1GB
+```
 
 ### `batching.period`
 
