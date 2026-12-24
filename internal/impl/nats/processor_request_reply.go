@@ -40,11 +40,6 @@ You can access these metadata fields using [function interpolation](/docs/config
 			Example("foo.bar.baz").
 			Example(`${! metadata("kafka_topic") }`).
 			Example(`foo.${! json("meta.type") }`)).
-		Field(service.NewStringField("inbox_prefix").
-			Description("Set an explicit inbox prefix for the response subject").
-			Optional().
-			Advanced().
-			Example("_INBOX_joe")).
 		Field(service.NewInterpolatedStringMapField("headers").
 			Description("Explicit message headers to add to messages.").
 			Default(map[string]any{}).
@@ -74,7 +69,6 @@ type requestReplyProcessor struct {
 	headers     map[string]*service.InterpolatedString
 	metaFilter  *service.MetadataFilter
 	subject     *service.InterpolatedString
-	inboxPrefix string
 	timeout     time.Duration
 
 	log *service.Logger
@@ -95,12 +89,6 @@ func newRequestReplyProcessor(conf *service.ParsedConfig, mgr *service.Resources
 
 	if p.subject, err = conf.FieldInterpolatedString("subject"); err != nil {
 		return nil, err
-	}
-
-	if conf.Contains("inbox_prefix") {
-		if p.inboxPrefix, err = conf.FieldString("inbox_prefix"); err != nil {
-			return nil, err
-		}
 	}
 
 	if p.headers, err = conf.FieldInterpolatedStringMap("headers"); err != nil {
@@ -134,12 +122,7 @@ func (r *requestReplyProcessor) connect(ctx context.Context) (err error) {
 		}
 	}()
 
-	var extraOpts []nats.Option
-	if r.inboxPrefix != "" {
-		extraOpts = append(extraOpts, nats.CustomInboxPrefix(r.inboxPrefix))
-	}
-
-	if r.natsConn, err = r.connDetails.get(ctx, extraOpts...); err != nil {
+	if r.natsConn, err = r.connDetails.get(ctx); err != nil {
 		return err
 	}
 	return nil

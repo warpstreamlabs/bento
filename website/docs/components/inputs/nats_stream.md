@@ -48,6 +48,7 @@ input:
   label: ""
   nats_stream:
     urls: [] # No default (required)
+    inbox_prefix: "" # No default (optional)
     cluster_id: "" # No default (required)
     client_id: ""
     queue: ""
@@ -143,6 +144,13 @@ urls:
 urls:
   - nats://username:password@127.0.0.1:4222
 ```
+
+### `inbox_prefix`
+
+Custom inbox prefixes are not supported by NATS Streaming. This field must be omitted or empty.
+
+
+Type: `string`  
 
 ### `cluster_id`
 
