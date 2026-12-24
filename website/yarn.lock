@@ -95,10 +95,10 @@
   resolved "https://registry.yarnpkg.com/@algolia/client-common/-/client-common-5.59.0.tgz#3def8bbdba75c5eb13e5fbbdbbc80a6b4362f897"
   integrity sha512-PC8ipLOYFKRTfIUY1J3FJxS6ryzWziaXmIX9/sNMoUR8L+XhF7hX2QAeUI87YVl5zujvlYTSOb+HAIqKXDjyHQ==
 
-"@algolia/client-common@5.65.1":
-  version "5.65.1"
-  resolved "https://registry.yarnpkg.com/@algolia/client-common/-/client-common-5.65.1.tgz#83aede284ef7629753384a768504b71804b8b7ac"
-  integrity sha512-durFJaNT6oMWGWI46v6hWVPVG8b5qRoKfrgX+FbQ091hMsbV4KKqyQ44lYyiYuJd6dRVIrg8EaGI8pGmwpXGiw==
+"@algolia/client-common@5.68.0":
+  version "5.68.0"
+  resolved "https://registry.yarnpkg.com/@algolia/client-common/-/client-common-5.68.0.tgz#8a1f30ee18bacc29812516d56bd2aff2af85181c"
+  integrity sha512-VtowrtGGnEG4xRQ/qPvNBmBJBNHq4GIHW4nwWBEylcCiiX5bBfy+Mp38DMYcEeCpW146FUPibGhla1UXRTAZkQ==
 
 "@algolia/client-insights@5.59.0":
   version "5.59.0"
@@ -140,15 +140,15 @@
     "@algolia/requester-fetch" "5.59.0"
     "@algolia/requester-node-http" "5.59.0"
 
-"@algolia/client-search@^5.65.1":
-  version "5.65.1"
-  resolved "https://registry.yarnpkg.com/@algolia/client-search/-/client-search-5.65.1.tgz#f73dcecb88ee1986b35628cb743d56b9904fa450"
-  integrity sha512-PKStM5q0n0T6LGXphVc5EcCvS9O0NzCG7MNsOXXbyYELoL/O5r8uJMkCFIZTnaoD9GRzxVe0RmUuhYiOzAk0Og==
+"@algolia/client-search@^5.68.0":
+  version "5.68.0"
+  resolved "https://registry.yarnpkg.com/@algolia/client-search/-/client-search-5.68.0.tgz#90b91bcac55912fc033e7bfb355e728baa7b13d4"
+  integrity sha512-uJ2kfSIGW2PpWiWpC4qd5n8FUVtWvJRt/GlJD9z3Wz4WLDVA7Xr1wopQgBLDaMRBZZ8jTkrUKj2qbIKEjbsvVA==
   dependencies:
-    "@algolia/client-common" "5.65.1"
-    "@algolia/requester-browser-xhr" "5.65.1"
-    "@algolia/requester-fetch" "5.65.1"
-    "@algolia/requester-node-http" "5.65.1"
+    "@algolia/client-common" "5.68.0"
+    "@algolia/requester-browser-xhr" "5.68.0"
+    "@algolia/requester-fetch" "5.68.0"
+    "@algolia/requester-node-http" "5.68.0"
 
 "@algolia/events@^4.0.1":
   version "4.0.1"
@@ -192,12 +192,12 @@
   dependencies:
     "@algolia/client-common" "5.59.0"
 
-"@algolia/requester-browser-xhr@5.65.1":
-  version "5.65.1"
-  resolved "https://registry.yarnpkg.com/@algolia/requester-browser-xhr/-/requester-browser-xhr-5.65.1.tgz#c6aecfebe05fd8d23083ee8100055989f5169a96"
-  integrity sha512-5tc0T71eJyZ2h+PLy5h9YkG42D0piH463OrWXd4cASuM/V/qTRtHZ+6YOFqpVS3O+BlW1ng/oTGseYTjvgI8iQ==
+"@algolia/requester-browser-xhr@5.68.0":
+  version "5.68.0"
+  resolved "https://registry.yarnpkg.com/@algolia/requester-browser-xhr/-/requester-browser-xhr-5.68.0.tgz#4145823a4e972c354b54c79e11520d0426a8673c"
+  integrity sha512-X3OgUn/nE/lI6he139mDN3qhTb/o/NB3y5Iw551h2v89AI9NKuFwMq6PB9SlUtpHxCRY/uHW9cVh02BUxetCig==
   dependencies:
-    "@algolia/client-common" "5.65.1"
+    "@algolia/client-common" "5.68.0"
 
 "@algolia/requester-fetch@5.59.0":
   version "5.59.0"
@@ -206,12 +206,12 @@
   dependencies:
     "@algolia/client-common" "5.59.0"
 
-"@algolia/requester-fetch@5.65.1":
-  version "5.65.1"
-  resolved "https://registry.yarnpkg.com/@algolia/requester-fetch/-/requester-fetch-5.65.1.tgz#597fe66976097d09c4462a6fbfb0212eca1c2b2b"
-  integrity sha512-NFH3JpT2B4kgL283oxJShhkbtlHaZRiV/7PVnlmJVocPHLEEBjllJGGBjGZXCF8AmasGTmTpGGdo7Z/J3c1nCQ==
+"@algolia/requester-fetch@5.68.0":
+  version "5.68.0"
+  resolved "https://registry.yarnpkg.com/@algolia/requester-fetch/-/requester-fetch-5.68.0.tgz#dcd9036bd4fbf87fa2920bcd1da16da039783c0d"
+  integrity sha512-5unSrtKT4Nm4eYAOhb0LHIjbIxscQcu/bLwuZXHj1zi3tP3PqGDnCeJK1Es6Xpl5awf/j5EZEU5LxP7aXenIVA==
   dependencies:
-    "@algolia/client-common" "5.65.1"
+    "@algolia/client-common" "5.68.0"
 
 "@algolia/requester-node-http@5.59.0":
   version "5.59.0"
@@ -220,12 +220,12 @@
   dependencies:
     "@algolia/client-common" "5.59.0"
 
-"@algolia/requester-node-http@5.65.1":
-  version "5.65.1"
-  resolved "https://registry.yarnpkg.com/@algolia/requester-node-http/-/requester-node-http-5.65.1.tgz#35539b4e70c68a3bdc26e2f57e7c5162ea93c993"
-  integrity sha512-B99OIGaCbvxRkr/fyadzXh/zsvqP/vulFeth/CemE4pRiigck/nS6IM7tnFBun0Y8JGjXhNFKFLMFEhJFc9iog==
+"@algolia/requester-node-http@5.68.0":
+  version "5.68.0"
+  resolved "https://registry.yarnpkg.com/@algolia/requester-node-http/-/requester-node-http-5.68.0.tgz#83b09189f35548bb16ba52eeba553bfa2586d5f3"
+  integrity sha512-snOYQEV3H6J0CRcrIFXwMeDs+KhlCV8zBAW4bcupCE+JpxqaOE6OhGPQP4Q+xUH3sv7Gv5ZfMnJR0bfmmAtgrA==
   dependencies:
-    "@algolia/client-common" "5.65.1"
+    "@algolia/client-common" "5.68.0"
 
 "@babel/code-frame@^7.0.0":
   version "7.21.4"
