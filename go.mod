@@ -32,7 +32,9 @@ require (
 	github.com/PaesslerAG/gval v1.2.3
 	github.com/PaesslerAG/jsonpath v0.1.1
 	github.com/andybalholm/brotli v1.2.7
+	github.com/apache/iotdb-client-go/v2 v2.0.10
 	github.com/apache/pulsar-client-go v0.21.0
+	github.com/apache/thrift v0.24.0
 	github.com/aperturerobotics/protobuf-go-lite v0.19.0
 	github.com/aws/aws-lambda-go v1.46.0
 	github.com/aws/aws-msk-iam-sasl-signer-go v1.0.4
