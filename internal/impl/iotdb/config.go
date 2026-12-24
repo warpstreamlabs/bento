@@ -23,6 +23,7 @@ const (
 	iotdbFieldTimestampField = "timestamp_field"
 	iotdbFieldTimestampUnit  = "timestamp_unit"
 	iotdbFieldConnectTimeout = "connect_timeout"
+	iotdbFieldRequestTimeout = "request_timeout"
 	iotdbFieldColumns        = "columns"
 	iotdbFieldBatching       = "batching"
 )
@@ -96,6 +97,7 @@ type outputConfig struct {
 	timestampField string
 	timestampUnit  timestampUnit
 	connectTimeout time.Duration
+	requestTimeout time.Duration
 	columns        []columnDef
 	tlsConfig      *tls.Config
 	tlsEnabled     bool
@@ -157,6 +159,13 @@ func parseOutputConfig(conf *service.ParsedConfig) (*outputConfig, error) {
 	}
 	if cfg.connectTimeout <= 0 {
 		return nil, fmt.Errorf("%s must be greater than zero", iotdbFieldConnectTimeout)
+	}
+
+	if cfg.requestTimeout, err = conf.FieldDuration(iotdbFieldRequestTimeout); err != nil {
+		return nil, err
+	}
+	if cfg.requestTimeout <= 0 {
+		return nil, fmt.Errorf("%s must be greater than zero", iotdbFieldRequestTimeout)
 	}
 
 	if cfg.tlsConfig, cfg.tlsEnabled, err = conf.FieldTLSToggled(iotdbFieldTLS); err != nil {
@@ -225,6 +234,14 @@ func parseOutputConfig(conf *service.ParsedConfig) (*outputConfig, error) {
 	}
 
 	return &cfg, nil
+}
+
+func (c *outputConfig) closeTimeout() time.Duration {
+	const maxCloseTimeout = 5 * time.Second
+	if c.requestTimeout <= 0 || c.requestTimeout > maxCloseTimeout {
+		return maxCloseTimeout
+	}
+	return c.requestTimeout
 }
 
 func parseAddress(address string) (string, string, error) {

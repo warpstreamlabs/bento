@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"time"
 
 	"github.com/apache/iotdb-client-go/v2/client"
 
@@ -42,7 +41,7 @@ Columns are configured explicitly with a name, type and category (`+"`tag`"+`, `
 
 The output converts `+"`blob`"+` values from base64 encoded strings, `+"`date`"+` values from `+"`YYYY-MM-DD`"+` or RFC 3339 strings, and non-string scalar values to text for `+"`string`"+` and `+"`text`"+` columns.
 
-The time column is populated from `+"`timestamp_field`"+`, which accepts an RFC 3339 string or a numeric timestamp in `+"`timestamp_unit`"+`. When `+"`timestamp_field`"+` is unset, the current time is used. The output detects the server timestamp precision when connecting and converts timestamps accordingly.
+The time column is populated from `+"`timestamp_field`"+`, which accepts an RFC 3339 string or a numeric timestamp in `+"`timestamp_unit`"+`. When `+"`timestamp_field`"+` is unset, the current time is used. The output detects the server timestamp precision when connecting and converts timestamps accordingly. Connection setup is bounded by `+"`connect_timeout`"+` and individual RPCs by `+"`request_timeout`"+`.
 
 The target table can be created with a statement such as `+"`CREATE TABLE sensor_data (device_id STRING TAG, temperature DOUBLE FIELD)`"+`.`+
 			service.OutputPerformanceDocs(true, true)).
@@ -79,8 +78,12 @@ The target table can be created with a statement such as `+"`CREATE TABLE sensor
 				Default(string(timestampUnitMilliseconds)).
 				Advanced(),
 			service.NewDurationField(iotdbFieldConnectTimeout).
-				Description("The maximum time to wait for a connection to IoTDB.").
+				Description("The maximum time to wait for the TCP connection and TLS handshake with IoTDB.").
 				Default("10s").
+				Advanced(),
+			service.NewDurationField(iotdbFieldRequestTimeout).
+				Description("The maximum time to wait for an IoTDB RPC to complete.").
+				Default("30s").
 				Advanced(),
 			service.NewObjectListField(
 				iotdbFieldColumns,
@@ -128,6 +131,9 @@ type output struct {
 	cfg         *outputConfig
 	maxInFlight int
 
+	shutdownCtx    context.Context
+	shutdownCancel context.CancelFunc
+
 	mu        sync.RWMutex
 	pool      sessionPool
 	precision int
@@ -138,37 +144,40 @@ func newOutputFromParsed(conf *service.ParsedConfig, mgr *service.Resources, max
 	if err != nil {
 		return nil, err
 	}
+	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 	return &output{
-		log:         mgr.Logger(),
-		cfg:         cfg,
-		maxInFlight: maxInFlight,
+		log:            mgr.Logger(),
+		cfg:            cfg,
+		maxInFlight:    maxInFlight,
+		shutdownCtx:    shutdownCtx,
+		shutdownCancel: shutdownCancel,
 	}, nil
 }
 
 func (o *output) Connect(ctx context.Context) error {
+	ctx, cancel := o.withShutdownContext(ctx)
+	defer cancel()
+
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	if o.pool != nil {
-		return nil
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	pool := newClientPool(o.cfg, o.maxInFlight)
-	session, err := pool.GetSession()
+	if o.pool != nil {
+		o.pool.Close()
+		o.pool = nil
+	}
+
+	pool := newRPCSessionPool(o.cfg, o.maxInFlight)
+	session, err := pool.GetSession(ctx)
 	if err != nil {
 		pool.Close()
 		return fmt.Errorf("failed to connect to IoTDB: %w", err)
 	}
-
-	precision, err := detectTimestampPrecision(session, o.cfg.connectTimeout)
-	_ = session.Close()
-	if err != nil {
-		pool.Close()
-		return fmt.Errorf("failed to determine IoTDB timestamp precision: %w", err)
-	}
+	precision := session.Precision()
+	pool.PutSession(session, true)
 	if err := ctx.Err(); err != nil {
 		pool.Close()
 		return err
@@ -184,6 +193,10 @@ func (o *output) WriteBatch(ctx context.Context, batch service.MessageBatch) err
 	if len(batch) == 0 {
 		return nil
 	}
+
+	ctx, cancel := o.withShutdownContext(ctx)
+	defer cancel()
+
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -203,7 +216,7 @@ func (o *output) WriteBatch(ctx context.Context, batch service.MessageBatch) err
 		return err
 	}
 	if tablet != nil {
-		if err := insertTablet(ctx, o.pool, tablet); err != nil {
+		if err := o.insertTablet(ctx, tablet); err != nil {
 			return err
 		}
 	}
@@ -220,6 +233,10 @@ func (o *output) WriteBatch(ctx context.Context, batch service.MessageBatch) err
 }
 
 func (o *output) Close(ctx context.Context) error {
+	if o.shutdownCancel != nil {
+		o.shutdownCancel()
+	}
+
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
@@ -230,107 +247,59 @@ func (o *output) Close(ctx context.Context) error {
 	return nil
 }
 
-func insertTablet(ctx context.Context, pool sessionPool, tablet *client.Tablet) error {
-	session, err := pool.GetSession()
-	if err != nil {
-		return fmt.Errorf("failed to acquire an IoTDB session: %w", err)
+func (o *output) withShutdownContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if o.shutdownCtx == nil {
+		return ctx, func() {}
 	}
-	defer func() {
-		_ = session.Close()
-	}()
+	merged, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(o.shutdownCtx, cancel)
+	return merged, func() {
+		stop()
+		cancel()
+	}
+}
 
+func (o *output) insertTablet(ctx context.Context, tablet *client.Tablet) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := session.Insert(tablet); err != nil {
+
+	session, err := o.pool.GetSession(ctx)
+	if err != nil {
+		if isConnectionError(err) {
+			o.log.Errorf("Failed to acquire an IoTDB session: %v", err)
+			// Report connection failures as ErrNotConnected so Bento reconnects
+			// and retries the current batch. Server-side rejections are returned
+			// as ordinary errors.
+			return fmt.Errorf("failed to acquire an IoTDB session: %w", errors.Join(service.ErrNotConnected, err))
+		}
+		return fmt.Errorf("failed to acquire an IoTDB session: %w", err)
+	}
+
+	healthy := true
+	defer func() {
+		o.pool.PutSession(session, healthy)
+	}()
+
+	if err := session.Insert(ctx, tablet); err != nil {
+		if isConnectionError(err) {
+			healthy = false
+			o.log.Errorf("Failed to write to IoTDB: %v", err)
+			return fmt.Errorf("failed to write to IoTDB: %w", errors.Join(service.ErrNotConnected, err))
+		}
 		return fmt.Errorf("failed to write to IoTDB: %w", err)
 	}
 	return nil
 }
 
-type queryResult interface {
-	Next() (bool, error)
-	GetColumnNames() []string
-	GetString(columnName string) (string, error)
-	Close() error
-}
-
 type tableSession interface {
-	Insert(tablet *client.Tablet) error
-	Query(sql string, timeout time.Duration) (queryResult, error)
+	Insert(ctx context.Context, tablet *client.Tablet) error
+	Precision() int
 	Close() error
 }
 
 type sessionPool interface {
-	GetSession() (tableSession, error)
+	GetSession(ctx context.Context) (tableSession, error)
+	PutSession(session tableSession, healthy bool)
 	Close()
-}
-
-type clientPool struct {
-	pool client.TableSessionPool
-}
-
-func newClientPool(cfg *outputConfig, maxInFlight int) *clientPool {
-	poolConfig := &client.PoolConfig{
-		Host:     cfg.host,
-		Port:     cfg.port,
-		UserName: cfg.username,
-		Password: cfg.password,
-		Database: cfg.database,
-		TimeZone: "UTC",
-	}
-	if cfg.tlsEnabled {
-		poolConfig.TLSConfig = &client.TLSConfig{Config: cfg.tlsConfig}
-	}
-
-	connectionTimeoutMs := max(int(cfg.connectTimeout.Milliseconds()), 1)
-
-	return &clientPool{
-		pool: client.NewTableSessionPool(
-			poolConfig,
-			maxInFlight,
-			connectionTimeoutMs,
-			connectionTimeoutMs,
-			false,
-		),
-	}
-}
-
-func (p *clientPool) GetSession() (tableSession, error) {
-	session, err := p.pool.GetSession()
-	if err != nil {
-		return nil, err
-	}
-	if session == nil {
-		return nil, errors.New("IoTDB returned a nil session")
-	}
-	return &clientSession{session: session}, nil
-}
-
-func (p *clientPool) Close() {
-	p.pool.Close()
-}
-
-type clientSession struct {
-	session client.ITableSession
-}
-
-func (s *clientSession) Insert(tablet *client.Tablet) error {
-	return s.session.Insert(tablet)
-}
-
-func (s *clientSession) Query(sql string, timeout time.Duration) (queryResult, error) {
-	timeoutMs := max(timeout.Milliseconds(), 1)
-	result, err := s.session.ExecuteQueryStatement(sql, &timeoutMs)
-	if err != nil {
-		return nil, err
-	}
-	if result == nil {
-		return nil, errors.New("IoTDB returned a nil query result")
-	}
-	return result, nil
-}
-
-func (s *clientSession) Close() error {
-	return s.session.Close()
 }

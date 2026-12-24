@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ table: sensor_data
 timestamp_field: ts
 timestamp_unit: ms
 connect_timeout: 5s
+request_timeout: 7s
 columns:
   - name: device_id
     type: string
@@ -77,6 +79,7 @@ func TestParseOutputConfig(t *testing.T) {
 	require.Equal(t, "ts", cfg.timestampField)
 	require.Equal(t, timestampUnitMilliseconds, cfg.timestampUnit)
 	require.Equal(t, 5*time.Second, cfg.connectTimeout)
+	require.Equal(t, 7*time.Second, cfg.requestTimeout)
 	require.False(t, cfg.tlsEnabled)
 	require.Len(t, cfg.columns, 2)
 	require.Equal(t, "device_id", cfg.columns[0].name)
@@ -117,6 +120,7 @@ columns:
 	require.Empty(t, cfg.timestampField)
 	require.Equal(t, timestampUnitMilliseconds, cfg.timestampUnit)
 	require.Equal(t, 10*time.Second, cfg.connectTimeout)
+	require.Equal(t, 30*time.Second, cfg.requestTimeout)
 	require.False(t, cfg.tlsEnabled)
 	require.Nil(t, cfg.tlsConfig)
 }
@@ -253,6 +257,20 @@ columns:
     category: field
 `,
 		},
+		{
+			name: "request timeout must be positive",
+			yaml: `
+address: localhost:6667
+database: iotdb
+username: root
+table: sensor_data
+request_timeout: 0s
+columns:
+  - name: value
+    type: double
+    category: field
+`,
+		},
 	}
 
 	for _, test := range tests {
@@ -262,6 +280,14 @@ columns:
 			require.Error(t, err)
 		})
 	}
+}
+
+func TestCloseTimeout(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, 5*time.Second, (&outputConfig{requestTimeout: 30 * time.Second}).closeTimeout())
+	require.Equal(t, 2*time.Second, (&outputConfig{requestTimeout: 2 * time.Second}).closeTimeout())
+	require.Equal(t, 5*time.Second, (&outputConfig{}).closeTimeout())
 }
 
 func TestParseAddress(t *testing.T) {
@@ -295,27 +321,26 @@ func TestParseAddress(t *testing.T) {
 	}
 }
 
-func TestParseTimestampPrecision(t *testing.T) {
+func TestTimestampPrecisionFromConfiguration(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name     string
-		value    string
+		config   map[string]string
 		expected int
 		err      bool
 	}{
-		{name: "milliseconds", value: "2026-12-24T02:30:49.490Z", expected: 3},
-		{name: "microseconds", value: "2026-12-24T02:30:49.490123+08:00", expected: 6},
-		{name: "nanoseconds", value: "2026-12-24T02:30:49.490123456Z", expected: 9},
-		{name: "no fractional seconds", value: "2026-12-24T02:30:49Z", err: true},
-		{name: "unsupported precision", value: "2026-12-24T02:30:49.12Z", err: true},
-		{name: "unsupported precision long", value: "2026-12-24T02:30:49.1234567Z", err: true},
+		{name: "milliseconds", config: map[string]string{"timestamp_precision": "ms"}, expected: 3},
+		{name: "microseconds", config: map[string]string{"timestamp_precision": "us"}, expected: 6},
+		{name: "nanoseconds", config: map[string]string{"timestamp_precision": "ns"}, expected: 9},
+		{name: "missing", config: map[string]string{}, expected: 3},
+		{name: "unsupported", config: map[string]string{"timestamp_precision": "s"}, err: true},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			precision, err := parseTimestampPrecision(test.value)
+			precision, err := timestampPrecisionFromConfiguration(test.config)
 			if test.err {
 				require.Error(t, err)
 				return
@@ -413,6 +438,27 @@ func TestParseTimestampValue(t *testing.T) {
 			expected:  ts.UnixNano(),
 		},
 		{
+			name:      "nanoseconds outside exact float range",
+			value:     float64(ts.UnixNano()),
+			unit:      timestampUnitNanoseconds,
+			precision: 9,
+			err:       true,
+		},
+		{
+			name:      "exponent JSON timestamp",
+			value:     json.Number("1e3"),
+			unit:      timestampUnitMilliseconds,
+			precision: 3,
+			expected:  1000,
+		},
+		{
+			name:      "JSON integer overflow",
+			value:     json.Number("-9223372036854775809"),
+			unit:      timestampUnitMilliseconds,
+			precision: 3,
+			err:       true,
+		},
+		{
 			name:      "time value",
 			value:     ts,
 			unit:      timestampUnitMilliseconds,
@@ -456,123 +502,37 @@ func TestParseTimestampValue(t *testing.T) {
 	}
 }
 
-type fakeQueryResult struct {
-	columns []string
-	rows    [][]string
-	next    int
-	current []string
-}
-
-func (r *fakeQueryResult) Next() (bool, error) {
-	if r.next >= len(r.rows) {
-		return false, nil
-	}
-	r.current = r.rows[r.next]
-	r.next++
-	return true, nil
-}
-
-func (r *fakeQueryResult) GetColumnNames() []string {
-	return r.columns
-}
-
-func (r *fakeQueryResult) GetString(columnName string) (string, error) {
-	for i, column := range r.columns {
-		if column == columnName && r.current != nil && i < len(r.current) {
-			return r.current[i], nil
-		}
-	}
-	return "", fmt.Errorf("column %q not found", columnName)
-}
-
-func (r *fakeQueryResult) Close() error {
-	return nil
-}
-
-type fakeQuerySession struct {
-	result   queryResult
-	queryErr error
-}
-
-func (s *fakeQuerySession) Insert(*client.Tablet) error {
-	return errors.New("not implemented")
-}
-
-func (s *fakeQuerySession) Query(sql string, timeout time.Duration) (queryResult, error) {
-	if s.queryErr != nil {
-		return nil, s.queryErr
-	}
-	return s.result, nil
-}
-
-func (s *fakeQuerySession) Close() error {
-	return nil
-}
-
-func TestDetectTimestampPrecision(t *testing.T) {
+func TestInt64Value(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name     string
-		session  *fakeQuerySession
-		expected int
+		value    any
+		expected int64
 		err      bool
 	}{
-		{
-			name: "milliseconds",
-			session: &fakeQuerySession{result: &fakeQueryResult{
-				columns: []string{"CurrentTimestamp"},
-				rows:    [][]string{{"2026-12-24T02:30:49.490Z"}},
-			}},
-			expected: 3,
-		},
-		{
-			name: "case insensitive column",
-			session: &fakeQuerySession{result: &fakeQueryResult{
-				columns: []string{"currentTimestamp"},
-				rows:    [][]string{{"2026-12-24T02:30:49.490123Z"}},
-			}},
-			expected: 6,
-		},
-		{
-			name: "query error",
-			session: &fakeQuerySession{
-				queryErr: errors.New("no connection"),
-			},
-			err: true,
-		},
-		{
-			name:    "no columns",
-			session: &fakeQuerySession{result: &fakeQueryResult{}},
-			err:     true,
-		},
-		{
-			name: "no rows",
-			session: &fakeQuerySession{result: &fakeQueryResult{
-				columns: []string{"CurrentTimestamp"},
-			}},
-			err: true,
-		},
-		{
-			name: "unsupported data",
-			session: &fakeQuerySession{result: &fakeQueryResult{
-				columns: []string{"CurrentTimestamp"},
-				rows:    [][]string{{"2026-12-24T02:30:49Z"}},
-			}},
-			err: true,
-		},
+		{name: "json max", value: json.Number("9223372036854775807"), expected: math.MaxInt64},
+		{name: "json min", value: json.Number("-9223372036854775808"), expected: math.MinInt64},
+		{name: "json positive overflow", value: json.Number("9223372036854775808"), err: true},
+		{name: "json negative overflow", value: json.Number("-9223372036854775809"), err: true},
+		{name: "json exponent", value: json.Number("1e3"), expected: 1000},
+		{name: "json fractional", value: json.Number("1.5"), err: true},
+		{name: "float exact limit", value: float64(1 << 53), expected: 1 << 53},
+		{name: "float above exact limit", value: float64(1<<53 + 2), err: true},
+		{name: "float fractional", value: 1.5, err: true},
+		{name: "uint64 overflow", value: ^uint64(0), err: true},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			precision, err := detectTimestampPrecision(test.session, time.Second)
+			got, err := int64Value(test.value)
 			if test.err {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
-			require.Equal(t, test.expected, precision)
+			require.Equal(t, test.expected, got)
 		})
 	}
 }
@@ -588,6 +548,7 @@ func testOutputConfig(columns ...columnDef) *outputConfig {
 		timestampField: "ts",
 		timestampUnit:  timestampUnitMilliseconds,
 		connectTimeout: 10 * time.Second,
+		requestTimeout: 30 * time.Second,
 		columns:        columns,
 	}
 }
@@ -810,13 +771,35 @@ func TestConvertValueErrors(t *testing.T) {
 	}
 }
 
-type fakeWriteSession struct {
-	insertErr error
-	inserted  []*client.Tablet
-	closed    bool
+func TestBlobValueEmptyStringIsNotNull(t *testing.T) {
+	t.Parallel()
+
+	value, err := blobValue("")
+	require.NoError(t, err)
+	require.NotNil(t, value)
+	require.Empty(t, value)
 }
 
-func (s *fakeWriteSession) Insert(tablet *client.Tablet) error {
+type fakeWriteSession struct {
+	insertErr     error
+	insertBlock   bool
+	insertStarted chan struct{}
+	startOnce     sync.Once
+	inserted      []*client.Tablet
+	closed        bool
+	precision     int
+}
+
+func (s *fakeWriteSession) Insert(ctx context.Context, tablet *client.Tablet) error {
+	if s.insertStarted != nil {
+		s.startOnce.Do(func() {
+			close(s.insertStarted)
+		})
+	}
+	if s.insertBlock {
+		<-ctx.Done()
+		return newConnectionError(ctx.Err())
+	}
 	if s.insertErr != nil {
 		return s.insertErr
 	}
@@ -824,8 +807,11 @@ func (s *fakeWriteSession) Insert(tablet *client.Tablet) error {
 	return nil
 }
 
-func (s *fakeWriteSession) Query(string, time.Duration) (queryResult, error) {
-	return nil, errors.New("not implemented")
+func (s *fakeWriteSession) Precision() int {
+	if s.precision == 0 {
+		return 3
+	}
+	return s.precision
 }
 
 func (s *fakeWriteSession) Close() error {
@@ -834,13 +820,15 @@ func (s *fakeWriteSession) Close() error {
 }
 
 type fakeSessionPool struct {
-	session  tableSession
-	getErr   error
-	getCalls int
-	closed   bool
+	session    tableSession
+	getErr     error
+	getCalls   int
+	putCalls   int
+	putHealthy []bool
+	closed     bool
 }
 
-func (p *fakeSessionPool) GetSession() (tableSession, error) {
+func (p *fakeSessionPool) GetSession(context.Context) (tableSession, error) {
 	p.getCalls++
 	if p.getErr != nil {
 		return nil, p.getErr
@@ -848,8 +836,25 @@ func (p *fakeSessionPool) GetSession() (tableSession, error) {
 	return p.session, nil
 }
 
+func (p *fakeSessionPool) PutSession(session tableSession, healthy bool) {
+	p.putCalls++
+	p.putHealthy = append(p.putHealthy, healthy)
+	if !healthy {
+		_ = session.Close()
+	}
+}
+
 func (p *fakeSessionPool) Close() {
 	p.closed = true
+}
+
+func testOutputWithPool(cfg *outputConfig, pool sessionPool) *output {
+	return &output{
+		log:       service.MockResources().Logger(),
+		cfg:       cfg,
+		pool:      pool,
+		precision: 3,
+	}
 }
 
 func TestOutputWriteBatch(t *testing.T) {
@@ -861,7 +866,7 @@ func TestOutputWriteBatch(t *testing.T) {
 	)
 	session := &fakeWriteSession{}
 	pool := &fakeSessionPool{session: session}
-	out := &output{cfg: cfg, pool: pool, precision: 3}
+	out := testOutputWithPool(cfg, pool)
 
 	batch := service.MessageBatch{
 		service.NewMessage([]byte(`{"ts": 2000, "id": "a", "value": 1.5}`)),
@@ -870,9 +875,10 @@ func TestOutputWriteBatch(t *testing.T) {
 
 	require.NoError(t, out.WriteBatch(t.Context(), batch))
 	require.Equal(t, 1, pool.getCalls)
+	require.Equal(t, []bool{true}, pool.putHealthy)
 	require.Len(t, session.inserted, 1)
 	require.Equal(t, 2, session.inserted[0].RowSize)
-	require.True(t, session.closed)
+	require.False(t, session.closed)
 }
 
 func TestOutputWriteBatchPartialFailure(t *testing.T) {
@@ -884,7 +890,7 @@ func TestOutputWriteBatchPartialFailure(t *testing.T) {
 	)
 	session := &fakeWriteSession{}
 	pool := &fakeSessionPool{session: session}
-	out := &output{cfg: cfg, pool: pool, precision: 3}
+	out := testOutputWithPool(cfg, pool)
 
 	batch := service.MessageBatch{
 		service.NewMessage([]byte(`{"ts": 2000, "id": "a", "value": 1.5}`)),
@@ -897,6 +903,7 @@ func TestOutputWriteBatchPartialFailure(t *testing.T) {
 	var batchErr *service.BatchError
 	require.ErrorAs(t, err, &batchErr)
 	require.Equal(t, 1, batchErr.IndexedErrors())
+	require.Equal(t, []bool{true}, pool.putHealthy)
 	require.Len(t, session.inserted, 1)
 	require.Equal(t, 1, session.inserted[0].RowSize)
 }
@@ -910,7 +917,7 @@ func TestOutputWriteBatchAllInvalid(t *testing.T) {
 	)
 	session := &fakeWriteSession{}
 	pool := &fakeSessionPool{session: session}
-	out := &output{cfg: cfg, pool: pool, precision: 3}
+	out := testOutputWithPool(cfg, pool)
 
 	batch := service.MessageBatch{
 		service.NewMessage([]byte(`{"ts": 2000, "value": 1.5}`)),
@@ -922,6 +929,7 @@ func TestOutputWriteBatchAllInvalid(t *testing.T) {
 	require.ErrorAs(t, err, &batchErr)
 	require.Equal(t, 1, batchErr.IndexedErrors())
 	require.Equal(t, 0, pool.getCalls)
+	require.Equal(t, 0, pool.putCalls)
 	require.Empty(t, session.inserted)
 }
 
@@ -934,7 +942,7 @@ func TestOutputWriteBatchInsertError(t *testing.T) {
 	)
 	session := &fakeWriteSession{insertErr: errors.New("boom")}
 	pool := &fakeSessionPool{session: session}
-	out := &output{cfg: cfg, pool: pool, precision: 3}
+	out := testOutputWithPool(cfg, pool)
 
 	batch := service.MessageBatch{
 		service.NewMessage([]byte(`{"ts": 2000, "id": "a", "value": 1.5}`)),
@@ -942,9 +950,34 @@ func TestOutputWriteBatchInsertError(t *testing.T) {
 
 	err := out.WriteBatch(t.Context(), batch)
 	require.Error(t, err)
+	require.NotErrorIs(t, err, service.ErrNotConnected)
 	var batchErr *service.BatchError
 	require.NotErrorAs(t, err, &batchErr)
 	require.Equal(t, 1, pool.getCalls)
+	require.Equal(t, []bool{true}, pool.putHealthy)
+	require.False(t, session.closed)
+}
+
+func TestOutputWriteBatchInsertConnectionError(t *testing.T) {
+	t.Parallel()
+
+	cfg := testOutputConfig(
+		testColumn("id", client.STRING, client.TAG),
+		testColumn("value", client.DOUBLE, client.FIELD),
+	)
+	session := &fakeWriteSession{insertErr: newConnectionError(errors.New("connection lost"))}
+	pool := &fakeSessionPool{session: session}
+	out := testOutputWithPool(cfg, pool)
+
+	batch := service.MessageBatch{
+		service.NewMessage([]byte(`{"ts": 2000, "id": "a", "value": 1.5}`)),
+	}
+
+	err := out.WriteBatch(t.Context(), batch)
+	require.Error(t, err)
+	require.ErrorIs(t, err, service.ErrNotConnected)
+	require.Equal(t, []bool{false}, pool.putHealthy)
+	require.True(t, session.closed)
 }
 
 func TestOutputWriteBatchSessionError(t *testing.T) {
@@ -955,14 +988,37 @@ func TestOutputWriteBatchSessionError(t *testing.T) {
 		testColumn("value", client.DOUBLE, client.FIELD),
 	)
 	pool := &fakeSessionPool{getErr: errors.New("no session")}
-	out := &output{cfg: cfg, pool: pool, precision: 3}
+	out := testOutputWithPool(cfg, pool)
 
 	batch := service.MessageBatch{
 		service.NewMessage([]byte(`{"ts": 2000, "id": "a", "value": 1.5}`)),
 	}
 
-	require.Error(t, out.WriteBatch(t.Context(), batch))
+	err := out.WriteBatch(t.Context(), batch)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, service.ErrNotConnected)
 	require.Equal(t, 1, pool.getCalls)
+	require.Equal(t, 0, pool.putCalls)
+}
+
+func TestOutputWriteBatchSessionConnectionError(t *testing.T) {
+	t.Parallel()
+
+	cfg := testOutputConfig(
+		testColumn("id", client.STRING, client.TAG),
+		testColumn("value", client.DOUBLE, client.FIELD),
+	)
+	pool := &fakeSessionPool{getErr: newConnectionError(errors.New("connection refused"))}
+	out := testOutputWithPool(cfg, pool)
+
+	batch := service.MessageBatch{
+		service.NewMessage([]byte(`{"ts": 2000, "id": "a", "value": 1.5}`)),
+	}
+
+	err := out.WriteBatch(t.Context(), batch)
+	require.ErrorIs(t, err, service.ErrNotConnected)
+	require.Equal(t, 1, pool.getCalls)
+	require.Equal(t, 0, pool.putCalls)
 }
 
 func TestOutputWriteBatchNotConnected(t *testing.T) {
@@ -993,6 +1049,77 @@ func TestOutputWriteBatchEmpty(t *testing.T) {
 
 	out := &output{cfg: testOutputConfig(testColumn("value", client.DOUBLE, client.FIELD))}
 	require.NoError(t, out.WriteBatch(t.Context(), nil))
+}
+
+func TestOutputCloseCancelsInFlightWrite(t *testing.T) {
+	t.Parallel()
+
+	cfg := testOutputConfig(
+		testColumn("id", client.STRING, client.TAG),
+		testColumn("value", client.DOUBLE, client.FIELD),
+	)
+	session := &fakeWriteSession{
+		insertBlock:   true,
+		insertStarted: make(chan struct{}),
+	}
+	pool := &fakeSessionPool{session: session}
+	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
+	out := &output{
+		log:            service.MockResources().Logger(),
+		cfg:            cfg,
+		pool:           pool,
+		precision:      3,
+		shutdownCtx:    shutdownCtx,
+		shutdownCancel: shutdownCancel,
+	}
+
+	batch := service.MessageBatch{
+		service.NewMessage([]byte(`{"ts": 2000, "id": "a", "value": 1.5}`)),
+	}
+	writeErr := make(chan error, 1)
+	go func() {
+		writeErr <- out.WriteBatch(context.Background(), batch)
+	}()
+
+	select {
+	case <-session.insertStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("write did not reach the IoTDB insert")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- out.Close(context.Background())
+	}()
+
+	select {
+	case err := <-closeDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not cancel the in-flight write")
+	}
+
+	select {
+	case err := <-writeErr:
+		require.Error(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight write did not return after Close")
+	}
+}
+
+func TestOutputConnectContextCanceled(t *testing.T) {
+	t.Parallel()
+
+	out := &output{
+		log:         service.MockResources().Logger(),
+		cfg:         testOutputConfig(testColumn("value", client.DOUBLE, client.FIELD)),
+		maxInFlight: 1,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	require.ErrorIs(t, out.Connect(ctx), context.Canceled)
+	require.Nil(t, out.pool)
 }
 
 func TestOutputClose(t *testing.T) {

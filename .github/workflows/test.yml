@@ -75,6 +75,28 @@ jobs:
       with:
         version: v2.14.0
 
+  # Run the real IoTDB integration test on every pull request and push.
+  iotdb-integration:
+    name: IoTDB integration
+    if: ${{ github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: 0
+    steps:
+
+    - name: Checkout code
+      uses: actions/checkout@v7.0.1
+
+    - name: Install Go
+      uses: actions/setup-go@v7.1.0
+      with:
+        go-version-file: go.mod
+        check-latest: true
+        cache: true
+
+    - name: Test
+      run: go test ./internal/impl/iotdb -run '^TestIntegrationIoTDB$' -v -timeout 20m
+
   build-docsite:
 
     runs-on: ubuntu-latest

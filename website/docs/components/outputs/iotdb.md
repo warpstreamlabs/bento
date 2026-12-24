@@ -72,6 +72,7 @@ output:
     timestamp_field: ts # No default (optional)
     timestamp_unit: ms
     connect_timeout: 10s
+    request_timeout: 30s
     columns: [] # No default (required)
     batching:
       count: 0
@@ -92,7 +93,7 @@ Columns are configured explicitly with a name, type and category (`tag`, `attrib
 
 The output converts `blob` values from base64 encoded strings, `date` values from `YYYY-MM-DD` or RFC 3339 strings, and non-string scalar values to text for `string` and `text` columns.
 
-The time column is populated from `timestamp_field`, which accepts an RFC 3339 string or a numeric timestamp in `timestamp_unit`. When `timestamp_field` is unset, the current time is used. The output detects the server timestamp precision when connecting and converts timestamps accordingly.
+The time column is populated from `timestamp_field`, which accepts an RFC 3339 string or a numeric timestamp in `timestamp_unit`. When `timestamp_field` is unset, the current time is used. The output detects the server timestamp precision when connecting and converts timestamps accordingly. Connection setup is bounded by `connect_timeout` and individual RPCs by `request_timeout`.
 
 The target table can be created with a statement such as `CREATE TABLE sensor_data (device_id STRING TAG, temperature DOUBLE FIELD)`.
 
@@ -365,11 +366,19 @@ Options: `s`, `ms`, `us`, `ns`.
 
 ### `connect_timeout`
 
-The maximum time to wait for a connection to IoTDB.
+The maximum time to wait for the TCP connection and TLS handshake with IoTDB.
 
 
 Type: `string`  
 Default: `"10s"`  
+
+### `request_timeout`
+
+The maximum time to wait for an IoTDB RPC to complete.
+
+
+Type: `string`  
+Default: `"30s"`  
 
 ### `columns`
 

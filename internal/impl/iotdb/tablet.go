@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/apache/iotdb-client-go/v2/client"
@@ -112,63 +112,6 @@ func parseMessageRow(msg *service.Message, cfg *outputConfig, precision int) (in
 	}
 
 	return timestamp, values, nil
-}
-
-func detectTimestampPrecision(session tableSession, timeout time.Duration) (int, error) {
-	result, err := session.Query("SHOW CURRENT_TIMESTAMP", timeout)
-	if err != nil {
-		return 0, fmt.Errorf("query SHOW CURRENT_TIMESTAMP: %w", err)
-	}
-	defer func() {
-		_ = result.Close()
-	}()
-
-	columns := result.GetColumnNames()
-	if len(columns) == 0 {
-		return 0, errors.New("SHOW CURRENT_TIMESTAMP returned no columns")
-	}
-
-	column := columns[0]
-	for _, name := range columns {
-		if strings.EqualFold(name, "CurrentTimestamp") {
-			column = name
-			break
-		}
-	}
-
-	ok, err := result.Next()
-	if err != nil {
-		return 0, fmt.Errorf("read SHOW CURRENT_TIMESTAMP: %w", err)
-	}
-	if !ok {
-		return 0, errors.New("SHOW CURRENT_TIMESTAMP returned no rows")
-	}
-
-	text, err := result.GetString(column)
-	if err != nil {
-		return 0, fmt.Errorf("read CurrentTimestamp: %w", err)
-	}
-	return parseTimestampPrecision(text)
-}
-
-func parseTimestampPrecision(text string) (int, error) {
-	text = strings.TrimSpace(text)
-	dot := strings.IndexByte(text, '.')
-	if dot < 0 {
-		return 0, fmt.Errorf("cannot determine IoTDB timestamp precision from %q: no fractional seconds", text)
-	}
-
-	end := dot + 1
-	for end < len(text) && text[end] >= '0' && text[end] <= '9' {
-		end++
-	}
-
-	switch digits := end - dot - 1; digits {
-	case 3, 6, 9:
-		return digits, nil
-	default:
-		return 0, fmt.Errorf("unsupported IoTDB timestamp precision in %q: %d fractional second digits (expected 3, 6 or 9)", text, digits)
-	}
 }
 
 func parseTimestampValue(value any, unit timestampUnit, precision int) (int64, error) {
@@ -287,11 +230,14 @@ func int64Value(value any) (int64, error) {
 		if i, err := v.Int64(); err == nil {
 			return i, nil
 		}
-		f, err := v.Float64()
-		if err != nil {
+		rat, ok := new(big.Rat).SetString(v.String())
+		if !ok || !rat.IsInt() {
 			return 0, fmt.Errorf("expected an integer, got %q", v.String())
 		}
-		return floatToInt64(f)
+		if !rat.Num().IsInt64() {
+			return 0, fmt.Errorf("integer %q overflows int64", v.String())
+		}
+		return rat.Num().Int64(), nil
 
 	case int:
 		return int64(v), nil
@@ -336,9 +282,9 @@ func floatToInt64(v float64) (int64, error) {
 	if math.Trunc(v) != v {
 		return 0, fmt.Errorf("expected an integer, got %v", v)
 	}
-	const maxInt64AsFloat = float64(math.MaxInt64)
-	if v >= maxInt64AsFloat || v < -maxInt64AsFloat {
-		return 0, fmt.Errorf("integer %v overflows int64", v)
+	const maxExactFloatInt = 1 << 53
+	if v > maxExactFloatInt || v < -maxExactFloatInt {
+		return 0, fmt.Errorf("integer %v cannot be represented exactly as a float64; use an exact JSON number or string", v)
 	}
 	return int64(v), nil
 }
@@ -426,6 +372,9 @@ func blobValue(value any) ([]byte, error) {
 	case []byte:
 		return v, nil
 	case string:
+		if v == "" {
+			return []byte{}, nil
+		}
 		decoded, err := base64.StdEncoding.DecodeString(v)
 		if err != nil {
 			return nil, fmt.Errorf("expected a base64 encoded string, got %q", v)
