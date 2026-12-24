@@ -3,6 +3,7 @@ package nats
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"strings"
 	"time"
 
@@ -20,6 +21,11 @@ func connectionHeadFields() []*service.ConfigField {
 			Description("A list of URLs to connect to. If an item of the list contains commas it will be expanded into multiple URLs.").
 			Example([]string{"nats://127.0.0.1:4222"}).
 			Example([]string{"nats://username:password@127.0.0.1:4222"}),
+		service.NewStringField("inbox_prefix").
+			Description("An optional custom prefix for inbox subjects created by this connection. Request/reply and JetStream operations use `<prefix>.<random>` instead of the default `_INBOX.<random>`, allowing permissions to be scoped to `<prefix>.>`. Pre-provisioned JetStream push consumers continue to use their configured delivery subject.").
+			Optional().
+			Advanced().
+			Example("_INBOX.hydraulics.my_flow.consumer"),
 	}
 }
 
@@ -31,12 +37,13 @@ func connectionTailFields() []*service.ConfigField {
 }
 
 type connectionDetails struct {
-	label    string
-	logger   *service.Logger
-	tlsConf  *tls.Config
-	authConf authConfig
-	fs       *service.FS
-	urls     string
+	label       string
+	logger      *service.Logger
+	tlsConf     *tls.Config
+	authConf    authConfig
+	fs          *service.FS
+	urls        string
+	inboxPrefix string
 }
 
 func connectionDetailsFromParsed(conf *service.ParsedConfig, mgr *service.Resources) (c connectionDetails, err error) {
@@ -49,6 +56,15 @@ func connectionDetailsFromParsed(conf *service.ParsedConfig, mgr *service.Resour
 		return
 	}
 	c.urls = strings.Join(urlList, ",")
+
+	if conf.Contains("inbox_prefix") {
+		if c.inboxPrefix, err = conf.FieldString("inbox_prefix"); err != nil {
+			return
+		}
+		if err = validateInboxPrefix(c.inboxPrefix); err != nil {
+			return
+		}
+	}
 
 	var tlsEnabled bool
 	if c.tlsConf, tlsEnabled, err = conf.FieldTLSToggled("tls"); err != nil {
@@ -64,12 +80,23 @@ func connectionDetailsFromParsed(conf *service.ParsedConfig, mgr *service.Resour
 	return
 }
 
+func validateInboxPrefix(prefix string) error {
+	if prefix == "" || strings.ContainsAny(prefix, "*> \t\r\n\f") ||
+		strings.HasPrefix(prefix, ".") || strings.HasSuffix(prefix, ".") || strings.Contains(prefix, "..") {
+		return fmt.Errorf("invalid inbox_prefix %q: must be a non-empty literal NATS subject prefix without wildcards, whitespace, empty tokens, or a trailing dot", prefix)
+	}
+	return nil
+}
+
 func (c *connectionDetails) get(_ context.Context, extraOpts ...nats.Option) (*nats.Conn, error) {
 	var opts []nats.Option
 	if c.tlsConf != nil {
 		opts = append(opts, nats.Secure(c.tlsConf))
 	}
 	opts = append(opts, nats.Name(c.label))
+	if c.inboxPrefix != "" {
+		opts = append(opts, nats.CustomInboxPrefix(c.inboxPrefix))
+	}
 	opts = append(opts, errorHandlerOption(c.logger))
 	opts = append(opts, authConfToOptions(c.authConf, c.fs)...)
 	// Detect dead connections within ~60s (2 pings × 30s) instead of the

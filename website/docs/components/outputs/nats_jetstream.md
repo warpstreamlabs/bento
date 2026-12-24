@@ -48,6 +48,7 @@ output:
   label: ""
   nats_jetstream:
     urls: [] # No default (required)
+    inbox_prefix: _INBOX.hydraulics.my_flow.consumer # No default (optional)
     subject: foo.bar.baz # No default (required)
     headers: {}
     metadata:
@@ -127,6 +128,19 @@ urls:
 
 urls:
   - nats://username:password@127.0.0.1:4222
+```
+
+### `inbox_prefix`
+
+An optional custom prefix for inbox subjects created by this connection. Request/reply and JetStream operations use `<prefix>.<random>` instead of the default `_INBOX.<random>`, allowing permissions to be scoped to `<prefix>.>`. Pre-provisioned JetStream push consumers continue to use their configured delivery subject.
+
+
+Type: `string`  
+
+```yml
+# Examples
+
+inbox_prefix: _INBOX.hydraulics.my_flow.consumer
 ```
 
 ### `subject`
