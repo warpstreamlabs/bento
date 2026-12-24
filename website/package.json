@@ -14,7 +14,7 @@
     "deploy": "docusaurus deploy"
   },
   "dependencies": {
-    "@11ty/gray-matter": "^3.0.0",
+    "@11ty/gray-matter": "^3.1.1",
     "@algolia/client-search": "^5.65.1",
     "@docusaurus/core": "^3.10.2",
     "@docusaurus/preset-classic": "^3.10.2",
