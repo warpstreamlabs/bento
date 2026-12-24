@@ -43,6 +43,7 @@ jobs:
               ./internal/impl/cockroachdb
               ./internal/impl/cypher
               ./internal/impl/questdb
+              ./internal/impl/iotdb
           - name: messaging
             packages: >-
               ./internal/impl/nats
