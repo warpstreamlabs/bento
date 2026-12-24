@@ -25,6 +25,10 @@ func TestConnectionInboxPrefix(t *testing.T) {
 			config: "urls: [ nats://localhost:4222 ]",
 		},
 		{
+			name:   "explicit empty preserves default",
+			config: "urls: [ nats://localhost:4222 ]\ninbox_prefix: \"\"",
+		},
+		{
 			name:   "scoped prefix",
 			config: "urls: [ nats://localhost:4222 ]\ninbox_prefix: _INBOX.hydraulics.flow.consumer",
 			prefix: "_INBOX.hydraulics.flow.consumer",
@@ -46,13 +50,25 @@ func TestConnectionInboxPrefix(t *testing.T) {
 	}
 }
 
+func TestRequestReplyEmptyInboxPrefixCompatibility(t *testing.T) {
+	conf, err := natsRequestReplyConfig().ParseYAML(`
+urls: [ nats://localhost:4222 ]
+subject: test.subject
+inbox_prefix: ""
+`, nil)
+	require.NoError(t, err)
+
+	details, err := connectionDetailsFromParsed(conf, service.MockResources())
+	require.NoError(t, err)
+	assert.Empty(t, details.inboxPrefix)
+}
+
 func TestConnectionInboxPrefixValidation(t *testing.T) {
 	spec := service.NewConfigSpec().
 		Fields(connectionHeadFields()...).
 		Fields(connectionTailFields()...)
 
 	for _, prefix := range []string{
-		"",
 		".",
 		"_INBOX.",
 		"._INBOX",

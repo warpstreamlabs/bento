@@ -46,7 +46,7 @@ output:
   label: ""
   nats_stream:
     urls: [] # No default (required)
-    inbox_prefix: _INBOX.hydraulics.my_flow.consumer # No default (optional)
+    inbox_prefix: "" # No default (optional)
     cluster_id: "" # No default (required)
     subject: "" # No default (required)
     client_id: ""
@@ -128,16 +128,10 @@ urls:
 
 ### `inbox_prefix`
 
-An optional custom prefix for inbox subjects created by this connection. Request/reply and JetStream operations use `<prefix>.<random>` instead of the default `_INBOX.<random>`, allowing permissions to be scoped to `<prefix>.>`. Pre-provisioned JetStream push consumers continue to use their configured delivery subject.
+Custom inbox prefixes are not supported by NATS Streaming. This field must be omitted or empty.
 
 
 Type: `string`  
-
-```yml
-# Examples
-
-inbox_prefix: _INBOX.hydraulics.my_flow.consumer
-```
 
 ### `cluster_id`
 

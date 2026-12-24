@@ -16,16 +16,27 @@ import (
 // auth further down the fields stack. This is literally just polish for the
 // docs.
 func connectionHeadFields() []*service.ConfigField {
+	return connectionHeadFieldsWithInboxPrefix(service.NewStringField("inbox_prefix").
+		Description("An optional custom prefix for inbox subjects created by this connection. Request/reply and JetStream operations use `<prefix>.<random>` instead of the default `_INBOX.<random>`, allowing permissions to be scoped to `<prefix>.>`. Pre-provisioned JetStream push consumers continue to use their configured delivery subject.").
+		Optional().
+		Advanced().
+		Example("_INBOX.hydraulics.my_flow.consumer"))
+}
+
+func natsStreamConnectionHeadFields() []*service.ConfigField {
+	return connectionHeadFieldsWithInboxPrefix(service.NewStringField("inbox_prefix").
+		Description("Custom inbox prefixes are not supported by NATS Streaming. This field must be omitted or empty.").
+		Optional().
+		Advanced())
+}
+
+func connectionHeadFieldsWithInboxPrefix(inboxPrefixField *service.ConfigField) []*service.ConfigField {
 	return []*service.ConfigField{
 		service.NewStringListField("urls").
 			Description("A list of URLs to connect to. If an item of the list contains commas it will be expanded into multiple URLs.").
 			Example([]string{"nats://127.0.0.1:4222"}).
 			Example([]string{"nats://username:password@127.0.0.1:4222"}),
-		service.NewStringField("inbox_prefix").
-			Description("An optional custom prefix for inbox subjects created by this connection. Request/reply and JetStream operations use `<prefix>.<random>` instead of the default `_INBOX.<random>`, allowing permissions to be scoped to `<prefix>.>`. Pre-provisioned JetStream push consumers continue to use their configured delivery subject.").
-			Optional().
-			Advanced().
-			Example("_INBOX.hydraulics.my_flow.consumer"),
+		inboxPrefixField,
 	}
 }
 
@@ -61,8 +72,10 @@ func connectionDetailsFromParsed(conf *service.ParsedConfig, mgr *service.Resour
 		if c.inboxPrefix, err = conf.FieldString("inbox_prefix"); err != nil {
 			return
 		}
-		if err = validateInboxPrefix(c.inboxPrefix); err != nil {
-			return
+		if c.inboxPrefix != "" {
+			if err = validateInboxPrefix(c.inboxPrefix); err != nil {
+				return
+			}
 		}
 	}
 
