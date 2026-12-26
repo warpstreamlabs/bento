@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -1590,7 +1591,7 @@ func uniqueMethod(args *ParsedParams) (simpleMethod, error) {
 		}
 
 		var strCompares map[string]struct{}
-		var numCompares map[float64]struct{}
+		var numCompares map[any]struct{}
 
 		checkStr := func(str string) bool {
 			if strCompares == nil {
@@ -1603,9 +1604,21 @@ func uniqueMethod(args *ParsedParams) (simpleMethod, error) {
 			return !exists
 		}
 
-		checkNum := func(num float64) bool {
+		checkNum := func(num any) bool {
+			// Integers are compared exactly, as large ones lose digits when
+			// converted to a float. Whole floats still match equal integers.
+			switch t := num.(type) {
+			case uint64:
+				if t <= math.MaxInt64 {
+					num = int64(t)
+				}
+			case float64:
+				if t == math.Trunc(t) && t >= math.MinInt64 && t < math.MaxInt64 {
+					num = int64(t)
+				}
+			}
 			if numCompares == nil {
-				numCompares = make(map[float64]struct{}, len(slice))
+				numCompares = make(map[any]struct{}, len(slice))
 			}
 			_, exists := numCompares[num]
 			if !exists {
@@ -1629,23 +1642,7 @@ func uniqueMethod(args *ParsedParams) (simpleMethod, error) {
 				unique = checkStr(t)
 			case []byte:
 				unique = checkStr(string(t))
-			case json.Number:
-				f, err := t.Float64()
-				if err != nil {
-					var i int64
-					if i, err = t.Int64(); err == nil {
-						f = float64(i)
-					}
-				}
-				if err != nil {
-					return nil, fmt.Errorf("index %v: failed to parse number: %w", i, err)
-				}
-				unique = checkNum(f)
-			case int64:
-				unique = checkNum(float64(t))
-			case uint64:
-				unique = checkNum(float64(t))
-			case float64:
+			case int64, uint64, float64:
 				unique = checkNum(t)
 			default:
 				return nil, fmt.Errorf("index %v: %w", i, value.NewTypeError(check, value.TString, value.TNumber))
