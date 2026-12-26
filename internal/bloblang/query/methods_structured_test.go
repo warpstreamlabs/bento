@@ -1,6 +1,7 @@
 package query
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,6 +10,45 @@ import (
 	"github.com/warpstreamlabs/bento/internal/message"
 	"github.com/warpstreamlabs/bento/internal/value"
 )
+
+func TestUniqueLargeIntegers(t *testing.T) {
+	tests := []struct {
+		name  string
+		input []any
+		exp   []any
+	}{
+		{
+			name:  "int64 above 2^53",
+			input: []any{int64(9007199254740993), int64(9007199254740992), int64(9007199254740993)},
+			exp:   []any{int64(9007199254740993), int64(9007199254740992)},
+		},
+		{
+			name:  "json numbers above 2^53",
+			input: []any{json.Number("9007199254740993"), json.Number("9007199254740992")},
+			exp:   []any{json.Number("9007199254740993"), json.Number("9007199254740992")},
+		},
+		{
+			name:  "uint64 above the int64 range",
+			input: []any{uint64(18446744073709551615), uint64(18446744073709551614)},
+			exp:   []any{uint64(18446744073709551615), uint64(18446744073709551614)},
+		},
+		{
+			name:  "equal numbers of different types",
+			input: []any{int64(5), uint64(5), 5.0, json.Number("5"), 5.5, json.Number("5.5")},
+			exp:   []any{int64(5), 5.5},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			fn, err := InitMethodHelper("unique", NewLiteralFunction("", test.input))
+			require.NoError(t, err)
+
+			res, err := fn.Exec(FunctionContext{})
+			require.NoError(t, err)
+			assert.Equal(t, test.exp, res)
+		})
+	}
+}
 
 func TestMethodImmutability(t *testing.T) {
 	testCases := []struct {
