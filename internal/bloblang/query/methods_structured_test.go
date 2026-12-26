@@ -10,6 +10,36 @@ import (
 	"github.com/warpstreamlabs/bento/internal/value"
 )
 
+func TestMergeArrayDoesNotShareMemory(t *testing.T) {
+	for _, method := range []string{"merge", "assign"} {
+		for _, args := range [][2]any{
+			{[]any{int64(10)}, []any{int64(20)}},
+			{int64(10), int64(20)},
+		} {
+			t.Run(method, func(t *testing.T) {
+				// Spare capacity, as left behind by the slice method or by
+				// parsing JSON.
+				backing := []any{int64(1), int64(2), int64(3)}
+				target := backing[:1]
+
+				first, err := InitMethodHelper(method, NewLiteralFunction("", target), args[0])
+				require.NoError(t, err)
+				second, err := InitMethodHelper(method, NewLiteralFunction("", target), args[1])
+				require.NoError(t, err)
+
+				a, err := first.Exec(FunctionContext{})
+				require.NoError(t, err)
+				b, err := second.Exec(FunctionContext{})
+				require.NoError(t, err)
+
+				assert.Equal(t, []any{int64(1), int64(10)}, a)
+				assert.Equal(t, []any{int64(1), int64(20)}, b)
+				assert.Equal(t, []any{int64(1), int64(2), int64(3)}, backing)
+			})
+		}
+	}
+}
+
 func TestMethodImmutability(t *testing.T) {
 	testCases := []struct {
 		name   string
