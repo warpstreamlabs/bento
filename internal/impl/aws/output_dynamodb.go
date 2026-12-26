@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +41,11 @@ const (
 
 	ddboJSONNumberTypeString = "string"
 	ddboJSONNumberTypeNumber = "number"
+
+	// ddboMaxBatchWriteItems is the largest number of requests that DynamoDB
+	// accepts in one BatchWriteItem call. The call is also limited to 16 MB, but
+	// 25 items of the largest size allowed (400 KB) stay below that.
+	ddboMaxBatchWriteItems = 25
 )
 
 type ddboConfig struct {
@@ -148,7 +154,7 @@ By default Bento will use a shared credentials file when connecting to AWS servi
 
 This output benefits from sending multiple messages in flight in parallel for improved performance. You can tune the max number of in flight messages (or message batches) with the field `+"`max_in_flight`"+`.
 
-This output benefits from sending messages as a batch for improved performance. Batches can be formed at both the input and output level. You can find out more [in this doc](/docs/configuration/batching).
+This output benefits from sending messages as a batch for improved performance. Batches can be formed at both the input and output level. You can find out more [in this doc](/docs/configuration/batching). A batch of more than 25 messages, or with several messages for the same primary key, is written with more than one `+"`BatchWriteItem`"+` request, as DynamoDB doesn't accept it in a single one.
 `).
 		Fields(
 			service.NewStringField(ddboFieldTable).
@@ -275,8 +281,9 @@ type dynamoDBWriter struct {
 
 	boffPool sync.Pool
 
-	table *string
-	ttl   time.Duration
+	table    *string
+	ttl      time.Duration
+	keyNames []string // Names of the table's primary key attributes.
 }
 
 func newDynamoDBWriter(conf ddboConfig, mgr *service.Resources) (*dynamoDBWriter, error) {
@@ -321,6 +328,11 @@ func (d *dynamoDBWriter) Connect(ctx context.Context) error {
 		return err
 	} else if out == nil || out.Table == nil || out.Table.TableStatus != types.TableStatusActive {
 		return fmt.Errorf("dynamodb table '%s' must be active", d.conf.Table)
+	}
+
+	d.keyNames = d.keyNames[:0]
+	for _, key := range out.Table.KeySchema {
+		d.keyNames = append(d.keyNames, aws.ToString(key.AttributeName))
 	}
 
 	d.client = client
@@ -462,22 +474,127 @@ func (d *dynamoDBWriter) WriteBatch(ctx context.Context, b service.MessageBatch)
 		}
 	}
 
-	// Only messages that were built successfully can be sent. Failed indices
-	// still hold zero-value types.WriteRequest{} entries (both PutRequest and
-	// DeleteRequest nil) which DynamoDB would reject, so filter them out of the
-	// request. Crucially, writeReqs itself is NOT reindexed: the individual
-	// retry path below indexes it by original message index and already skips
-	// nil entries, and the unprocessed-items re-drive operates on the
-	// response's UnprocessedItems.
-	reqItems := writeReqs
-	if walkErr != nil {
-		reqItems = make([]types.WriteRequest, 0, len(writeReqs))
-		for _, req := range writeReqs {
-			if req.PutRequest == nil && req.DeleteRequest == nil {
-				continue
-			}
-			reqItems = append(reqItems, req)
+	// Errors by original message index, starting from the construction failures
+	// so that they are not falsely acked when a write fails as well.
+	msgErrs := constructionErrs
+
+	var headlineErr error
+	chunks := d.chunkWriteRequests(writeReqs)
+	for n, chunk := range chunks {
+		if n > 0 {
+			// The retry limits apply to each BatchWriteItem request.
+			boff.Reset()
 		}
+		failed, err := d.writeChunk(ctx, boff, writeReqs, chunk)
+		if err == nil {
+			continue
+		}
+		if headlineErr == nil {
+			headlineErr = err
+		}
+		if len(failed) > 0 {
+			for i, ferr := range failed {
+				msgErrs[i] = ferr
+			}
+			continue
+		}
+		if len(chunks) == 1 {
+			// A plain error fails the entire batch, covering any construction
+			// failures as well.
+			return err
+		}
+		for _, i := range chunk {
+			msgErrs[i] = err
+		}
+	}
+	if headlineErr == nil {
+		// Every request was written; the walk error is nil or the
+		// *service.BatchError indexing the construction failures, which must be
+		// surfaced so those messages are nacked rather than falsely acked as
+		// delivered.
+		return walkErr
+	}
+
+	batchErr := service.NewBatchError(b, headlineErr)
+	for i, err := range msgErrs {
+		if err != nil {
+			batchErr.Failed(i, err)
+		}
+	}
+	return batchErr
+}
+
+// chunkWriteRequests splits requests into groups that BatchWriteItem accepts: at
+// most ddboMaxBatchWriteItems requests, with no two for the same primary key. A
+// repeated key starts a new group, so that writes to one item keep their order.
+//
+// Each group holds indexes of writeReqs, which are the original message indexes.
+// Messages that failed construction have an empty request and are left out, as
+// DynamoDB would reject them.
+func (d *dynamoDBWriter) chunkWriteRequests(writeReqs []types.WriteRequest) [][]int {
+	var chunks [][]int
+	var chunk []int
+	seen := map[string]struct{}{}
+
+	for i, req := range writeReqs {
+		if req.PutRequest == nil && req.DeleteRequest == nil {
+			continue
+		}
+		key, hasKey := d.primaryKey(req)
+		_, repeated := seen[key]
+		if len(chunk) == ddboMaxBatchWriteItems || (hasKey && repeated) {
+			chunks = append(chunks, chunk)
+			chunk = nil
+			clear(seen)
+		}
+		chunk = append(chunk, i)
+		if hasKey {
+			seen[key] = struct{}{}
+		}
+	}
+	if len(chunk) > 0 {
+		chunks = append(chunks, chunk)
+	}
+	return chunks
+}
+
+// primaryKey returns a string that identifies the item a request writes to. It
+// returns false when the key can't be determined, in which case DynamoDB is left
+// to accept or reject the request.
+func (d *dynamoDBWriter) primaryKey(req types.WriteRequest) (string, bool) {
+	if len(d.keyNames) == 0 {
+		return "", false
+	}
+
+	var attrs map[string]types.AttributeValue
+	if req.DeleteRequest != nil {
+		attrs = req.DeleteRequest.Key
+	} else {
+		attrs = req.PutRequest.Item
+	}
+
+	var key strings.Builder
+	for _, name := range d.keyNames {
+		switch v := attrs[name].(type) {
+		case *types.AttributeValueMemberS:
+			fmt.Fprintf(&key, "S%q", v.Value)
+		case *types.AttributeValueMemberN:
+			fmt.Fprintf(&key, "N%q", v.Value)
+		default:
+			return "", false
+		}
+	}
+	return key.String(), true
+}
+
+// writeChunk writes the requests at the given indexes of writeReqs with one
+// BatchWriteItem call, falling back to individual requests if DynamoDB rejects
+// it. When it returns an error along with a non-empty map then only the messages
+// in the map failed, otherwise the entire chunk is considered failed.
+func (d *dynamoDBWriter) writeChunk(ctx context.Context, boff backoff.BackOff, writeReqs []types.WriteRequest, chunk []int) (map[int]error, error) {
+	reqItems := make([]types.WriteRequest, len(chunk))
+	for n, i := range chunk {
+		reqItems[n] = writeReqs[i]
 	}
 
 	batchResult, err := d.client.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{
@@ -486,81 +603,8 @@ func (d *dynamoDBWriter) WriteBatch(ctx context.Context, b service.MessageBatch)
 		},
 	})
 	if err != nil {
-		headlineErr := err
-
 		// None of the messages were successful, attempt to send individually
-	individualRequestsLoop:
-		for err != nil {
-			batchErr := service.NewBatchError(b, headlineErr)
-			for i, req := range writeReqs {
-				if req.DeleteRequest != nil {
-					if _, iErr := d.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
-						TableName: d.table,
-						Key:       req.DeleteRequest.Key,
-					}); iErr != nil {
-						d.log.Errorf("Delete error: %v\n", iErr)
-						wait := boff.NextBackOff()
-						if wait == backoff.Stop {
-							break individualRequestsLoop
-						}
-						select {
-						case <-time.After(wait):
-						case <-ctx.Done():
-							break individualRequestsLoop
-						}
-						batchErr.Failed(i, iErr)
-					} else {
-						writeReqs[i].DeleteRequest = nil
-					}
-					continue
-				}
-				if req.PutRequest == nil {
-					continue
-				}
-				if _, iErr := d.client.PutItem(ctx, &dynamodb.PutItemInput{
-					TableName: d.table,
-					Item:      req.PutRequest.Item,
-				}); iErr != nil {
-					d.log.Errorf("Put error: %v\n", iErr)
-					wait := boff.NextBackOff()
-					if wait == backoff.Stop {
-						break individualRequestsLoop
-					}
-					select {
-					case <-time.After(wait):
-					case <-ctx.Done():
-						break individualRequestsLoop
-					}
-					batchErr.Failed(i, iErr)
-				} else {
-					writeReqs[i].PutRequest = nil
-				}
-			}
-			if batchErr.IndexedErrors() == 0 {
-				err = nil
-			} else {
-				err = batchErr
-			}
-		}
-		if err == nil {
-			// Every remaining request was written; the walk error is nil or
-			// the *service.BatchError indexing the construction failures,
-			// which must be surfaced so those messages are nacked rather than
-			// falsely acked as delivered.
-			return walkErr
-		}
-		// Fold the construction failures into the write failures so they are
-		// not falsely acked. A plain error (e.g. an early backoff.Stop before
-		// a full pass) already fails the entire batch, covering them.
-		if batchErr, ok := err.(*service.BatchError); ok {
-			for i, cerr := range constructionErrs {
-				if cerr != nil {
-					batchErr = batchErr.Failed(i, cerr)
-				}
-			}
-			return batchErr
-		}
-		return err
+		return d.writeIndividually(ctx, boff, writeReqs, chunk, err)
 	}
 
 	unproc := batchResult.UnprocessedItems[*d.table]
@@ -594,17 +638,60 @@ unprocessedLoop:
 			err = errors.New("ran out of request retries")
 		}
 	}
-	if err != nil {
-		// A plain error fails the entire batch, covering any construction
-		// failures as well.
-		return err
-	}
+	return nil, err
+}
 
-	// The walk error is nil when every message was built successfully, and
-	// otherwise it is the *service.BatchError indexing the construction
-	// failures, which must be surfaced so those messages are nacked rather
-	// than falsely acked as delivered.
-	return walkErr
+// writeIndividually sends each request of a chunk on its own after its
+// BatchWriteItem call failed with headlineErr, retrying the ones that fail. The
+// returned values are those of writeChunk.
+func (d *dynamoDBWriter) writeIndividually(ctx context.Context, boff backoff.BackOff, writeReqs []types.WriteRequest, chunk []int, headlineErr error) (map[int]error, error) {
+	var lastFailed map[int]error
+	for {
+		failed := map[int]error{}
+		for _, i := range chunk {
+			req := writeReqs[i]
+
+			var err error
+			switch {
+			case req.DeleteRequest != nil:
+				if _, err = d.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+					TableName: d.table,
+					Key:       req.DeleteRequest.Key,
+				}); err != nil {
+					d.log.Errorf("Delete error: %v\n", err)
+				}
+			case req.PutRequest != nil:
+				if _, err = d.client.PutItem(ctx, &dynamodb.PutItemInput{
+					TableName: d.table,
+					Item:      req.PutRequest.Item,
+				}); err != nil {
+					d.log.Errorf("Put error: %v\n", err)
+				}
+			default:
+				// Written by an earlier pass.
+				continue
+			}
+			if err == nil {
+				writeReqs[i] = types.WriteRequest{}
+				continue
+			}
+
+			wait := boff.NextBackOff()
+			if wait == backoff.Stop {
+				return lastFailed, headlineErr
+			}
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return lastFailed, headlineErr
+			}
+			failed[i] = err
+		}
+		if len(failed) == 0 {
+			return nil, nil
+		}
+		lastFailed = failed
+	}
 }
 
 func (d *dynamoDBWriter) Close(context.Context) error {
