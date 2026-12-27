@@ -2,8 +2,10 @@ package io_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"testing"
@@ -102,6 +104,56 @@ file:
 	if !reflect.DeepEqual(exp, act) {
 		t.Errorf("Wrong result: %v != %v", act, exp)
 	}
+}
+
+func TestFileRetriesNacksAfterEndOfInput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "in.txt")
+	require.NoError(t, os.WriteFile(path, []byte("foo\nbar\n"), 0o644))
+
+	conf, err := testutil.InputFromYAML(fmt.Sprintf(`
+file:
+  paths: [ "%v" ]
+`, path))
+	require.NoError(t, err)
+
+	i, err := mock.NewManager().NewInput(conf)
+	require.NoError(t, err)
+
+	readNext := func() (message.Transaction, bool) {
+		t.Helper()
+		select {
+		case tran, open := <-i.TransactionChan():
+			return tran, open
+		case <-time.After(time.Second * 5):
+			t.Fatal("timed out")
+		}
+		return message.Transaction{}, false
+	}
+
+	var pending []message.Transaction
+	for range 2 {
+		tran, open := readNext()
+		require.True(t, open)
+		pending = append(pending, tran)
+	}
+
+	// Let the input find the end of the file while both are still in flight.
+	select {
+	case <-i.TransactionChan():
+		t.Fatal("expected nothing more to be read")
+	case <-time.After(time.Millisecond * 100):
+	}
+
+	require.NoError(t, pending[0].Ack(t.Context(), nil))
+	require.NoError(t, pending[1].Ack(t.Context(), errors.New("nope")))
+
+	tran, open := readNext()
+	require.True(t, open, "input closed without retrying the rejected message")
+	assert.Equal(t, "bar", string(tran.Payload.Get(0).AsBytes()))
+	require.NoError(t, tran.Ack(t.Context(), nil))
+
+	_, open = readNext()
+	assert.False(t, open)
 }
 
 func TestFileDirectoryDeprecated(t *testing.T) {
