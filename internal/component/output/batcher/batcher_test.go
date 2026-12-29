@@ -46,10 +46,13 @@ func TestBatcherEarlyTermination(t *testing.T) {
 		t.Error("unexpected")
 	}
 
-	ctx, done = context.WithTimeout(context.Background(), time.Second*30)
+	// Nothing has triggered a stop, so WaitForClose must not return until its
+	// context expires. The deadline is only how long the test waits to prove
+	// that, so it is kept short.
+	ctx, done = context.WithTimeout(context.Background(), time.Millisecond*100)
 	defer done()
 
-	require.Error(t, b.WaitForClose(ctx))
+	require.ErrorIs(t, b.WaitForClose(ctx), context.DeadlineExceeded)
 }
 
 func TestBatcherBasic(t *testing.T) {
@@ -341,6 +344,50 @@ func TestBatcherBatchError(t *testing.T) {
 
 	require.NoError(t, b.WaitForClose(ctx))
 	wg.Wait()
+}
+
+func TestBatcherCountFlushRestartsPeriod(t *testing.T) {
+	const period = 200 * time.Millisecond
+
+	tInChan := make(chan message.Transaction)
+	resChan := make(chan error, 2)
+
+	policyConf := batchconfig.NewConfig()
+	policyConf.Count = 4
+	policyConf.Period = period.String()
+	batchPol, err := policy.New(policyConf, mock.NewManager())
+	require.NoError(t, err)
+
+	out := &mock.OutputChanneled{}
+	b := batcher.New(batchPol, out, mock.NewManager())
+	require.NoError(t, b.Consume(tInChan))
+	t.Cleanup(func() {
+		b.TriggerCloseNow()
+	})
+
+	// Land the count flush part way through the first period.
+	time.Sleep(period * 6 / 10)
+	tInChan <- message.NewTransaction(message.QuickBatch([][]byte{[]byte("a"), []byte("b"), []byte("c"), []byte("d")}), resChan)
+
+	var countFlushAt time.Time
+	select {
+	case tr := <-out.TChan:
+		countFlushAt = time.Now()
+		require.Equal(t, 4, tr.Payload.Len())
+		require.NoError(t, tr.Ack(t.Context(), nil))
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for the count flush")
+	}
+
+	tInChan <- message.NewTransaction(message.QuickBatch([][]byte{[]byte("e")}), resChan)
+	select {
+	case tr := <-out.TChan:
+		require.Equal(t, 1, tr.Payload.Len())
+		require.NoError(t, tr.Ack(t.Context(), nil))
+		require.GreaterOrEqual(t, time.Since(countFlushAt), period*8/10)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the period flush")
+	}
 }
 
 func TestBatcherTimed(t *testing.T) {

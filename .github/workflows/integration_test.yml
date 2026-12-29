@@ -52,6 +52,7 @@ jobs:
               ./internal/impl/beanstalkd
               ./internal/impl/mqtt
               ./internal/impl/nsq
+              ./internal/impl/s2
           - name: storage-and-misc
             packages: >-
               ./internal/impl/redis
