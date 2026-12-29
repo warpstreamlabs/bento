@@ -2,6 +2,7 @@ package pure
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -139,6 +140,51 @@ interval: 10ms
 		t.Error("Expected limit on final request")
 	} else if period > time.Second {
 		t.Errorf("Period beyond interval: %v", period)
+	}
+}
+
+// Components such as the http_server input call Access without calling Add
+// first, so it's Access that starts the next interval.
+func TestLocalRateLimitAccessOnlyRefresh(t *testing.T) {
+	for _, count := range []int{1, 3} {
+		t.Run(fmt.Sprintf("count %d", count), func(t *testing.T) {
+			rl, err := newLocalRatelimit(count, 0, time.Hour)
+			require.NoError(t, err)
+
+			ctx := context.Background()
+
+			for interval := range 3 {
+				for i := range count {
+					period, err := rl.Access(ctx)
+					require.NoError(t, err)
+					assert.Zero(t, period, "interval %d, request %d", interval, i)
+				}
+
+				period, err := rl.Access(ctx)
+				require.NoError(t, err)
+				assert.Positive(t, period, "interval %d allowed more than %d requests", interval, count)
+
+				// Let the interval pass.
+				rl.lastRefresh = time.Now().Add(-2 * time.Hour)
+			}
+		})
+	}
+}
+
+func TestLocalRateLimitAccessOnlyRefreshBytes(t *testing.T) {
+	rl, err := newLocalRatelimit(0, 10, time.Hour)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+
+	require.True(t, rl.Add(ctx, message.NewPart(make([]byte, 11))))
+	rl.lastRefresh = time.Now().Add(-2 * time.Hour)
+
+	// Without a count limit, requests alone never exceed the limit.
+	for range 5 {
+		period, err := rl.Access(ctx)
+		require.NoError(t, err)
+		assert.Zero(t, period)
 	}
 }
 

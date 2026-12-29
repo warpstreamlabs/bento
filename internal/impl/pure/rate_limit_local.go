@@ -111,8 +111,12 @@ func (r *localRatelimit) Access(ctx context.Context) (time.Duration, error) {
 		return remaining, nil
 	}
 
-	// The interval has passed so reset
+	// The interval has passed so reset, and count this request against the new
+	// interval.
 	r.refresh()
+	if r.size > 0 {
+		r.bucket--
+	}
 	return 0, nil
 }
 
