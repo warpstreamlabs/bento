@@ -31,6 +31,7 @@ All notable changes to this project will be documented in this file.
  - `grpc_client` input with `rpc_type: bidi` now returns the server's error when a stream fails, instead of hiding it and leaving a goroutine behind on each reconnect @ilyalavrenov
  - An output's `batching.period` now restarts after every flush. A flush on `count` or `byte_size` used to leave the previous period deadline armed, so it fired early and sent a small partial batch
  - Processor and output spans of failed messages now set the span status to `Error`, so tracing backends such as Jaeger and Grafana Tempo show them as errors @piratecarrot
+ - The `memory` cache no longer rejects adding a key whose item has expired but has not been compacted yet, which could make `dedupe` drop a recurring key indefinitely @Tharun2075
 
 ## 1.23.0 - 2026-11-16
 
