@@ -113,6 +113,13 @@ func (c Credentials) GetClient(fs fs.FS, address string) (*sftp.Client, error) {
 		return nil, err
 	}
 
+	// Closing the client only ends its SFTP session, not the SSH connection
+	// underneath, so close that once the session is over.
+	go func() {
+		_ = client.Wait()
+		_ = conn.Close()
+	}()
+
 	return client, nil
 }
 
