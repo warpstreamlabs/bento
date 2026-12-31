@@ -2,10 +2,12 @@ package pure_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/warpstreamlabs/bento/internal/component/input"
 	"github.com/warpstreamlabs/bento/internal/component/testutil"
 	"github.com/warpstreamlabs/bento/internal/manager/mock"
+	"github.com/warpstreamlabs/bento/public/service"
 )
 
 func writeFiles(t *testing.T, dir string, nameToContent map[string]string) {
@@ -488,4 +491,69 @@ sequence:
 
 	rdr.TriggerCloseNow()
 	assert.NoError(t, rdr.WaitForClose(ctx))
+}
+
+type singleMessageInput struct {
+	content string
+	read    bool
+}
+
+func (s *singleMessageInput) Connect(context.Context) error {
+	return nil
+}
+
+func (s *singleMessageInput) Read(context.Context) (*service.Message, service.AckFunc, error) {
+	if s.read {
+		return nil, nil, service.ErrEndOfInput
+	}
+	s.read = true
+	return service.NewMessage([]byte(s.content)), func(context.Context, error) error { return nil }, nil
+}
+
+func (s *singleMessageInput) Close(context.Context) error {
+	return nil
+}
+
+func TestSequenceRetriesFailedChildInit(t *testing.T) {
+	t.Parallel()
+
+	ctx, done := context.WithTimeout(context.Background(), 10*time.Second)
+	defer done()
+
+	// The second input of the sequence fails to initialize on the first attempt.
+	var attempts atomic.Int32
+	env := service.NewEnvironment()
+	require.NoError(t, env.RegisterInput("fails_once", service.NewConfigSpec(),
+		func(*service.ParsedConfig, *service.Resources) (service.Input, error) {
+			if attempts.Add(1) == 1 {
+				return nil, errors.New("not ready yet")
+			}
+			return &singleMessageInput{content: "second"}, nil
+		}))
+
+	builder := env.NewStreamBuilder()
+	require.NoError(t, builder.SetLoggerYAML("level: OFF"))
+	require.NoError(t, builder.AddInputYAML(`
+sequence:
+  inputs:
+    - generate:
+        count: 1
+        interval: ""
+        mapping: 'root = "first"'
+    - fails_once: {}
+`))
+
+	var act []string
+	require.NoError(t, builder.AddConsumerFunc(func(_ context.Context, m *service.Message) error {
+		b, err := m.AsBytes()
+		act = append(act, string(b))
+		return err
+	}))
+
+	strm, err := builder.Build()
+	require.NoError(t, err)
+
+	require.NoError(t, strm.Run(ctx))
+	assert.Equal(t, []string{"first", "second"}, act)
+	assert.Equal(t, int32(2), attempts.Load())
 }
