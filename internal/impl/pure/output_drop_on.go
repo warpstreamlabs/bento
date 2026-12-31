@@ -172,8 +172,6 @@ func (d *dropOnWriter) loop() {
 		cnDone()
 	}()
 
-	resChan := make(chan error)
-
 	var gotBackPressure bool
 	for {
 		var ts message.Transaction
@@ -186,6 +184,11 @@ func (d *dropOnWriter) loop() {
 		case <-d.shutSig.HardStopChan():
 			return
 		}
+
+		// Each message has its own response channel, as a message dropped due to
+		// back pressure can still be in flight when later messages are sent. The
+		// buffer means that its eventual response never blocks the child output.
+		resChan := make(chan error, 1)
 
 		var res error
 		if d.onBackpressure > 0 {
@@ -214,11 +217,6 @@ func (d *dropOnWriter) loop() {
 					case res = <-resChan:
 					case <-ticker.C:
 						gotBackPressure = true
-						go func() {
-							// We must pull the response that we're due, since
-							// the component isn't being shut down.
-							<-resChan
-						}()
 					case <-d.shutSig.HardStopChan():
 						return false
 					}
