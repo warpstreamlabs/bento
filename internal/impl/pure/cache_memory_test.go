@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -172,6 +173,68 @@ compaction_interval: 1ns
 
 	_, err = c.Get(ctx, "bar")
 	assert.Equal(t, service.ErrKeyNotFound, err)
+}
+
+func TestMemoryCacheAddExpiredKey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+
+		// A long compaction interval so that expired items are retained.
+		c := newMemCache(time.Minute, time.Hour, 1, nil)
+
+		require.NoError(t, c.Add(ctx, "foo", []byte("1"), nil))
+		require.Equal(t, service.ErrKeyAlreadyExists, c.Add(ctx, "foo", []byte("2"), nil))
+
+		time.Sleep(time.Minute + time.Second)
+
+		require.NoError(t, c.Add(ctx, "foo", []byte("3"), nil))
+		act, err := c.Get(ctx, "foo")
+		require.NoError(t, err)
+		assert.Equal(t, "3", string(act))
+
+		// The new item has a ttl of its own.
+		time.Sleep(time.Second * 30)
+		require.Equal(t, service.ErrKeyAlreadyExists, c.Add(ctx, "foo", []byte("4"), nil))
+
+		// A ttl given to the call is used in place of the default.
+		ttl := time.Second
+		require.NoError(t, c.Add(ctx, "bar", []byte("1"), &ttl))
+		time.Sleep(time.Second * 2)
+		require.NoError(t, c.Add(ctx, "bar", []byte("2"), &ttl))
+	})
+}
+
+func TestMemoryCacheAddNeverExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+
+		// Init values do not expire.
+		c := newMemCache(time.Minute, time.Hour, 1, map[string]string{"foo": "bar"})
+		time.Sleep(time.Hour * 2)
+		require.Equal(t, service.ErrKeyAlreadyExists, c.Add(ctx, "foo", []byte("1"), nil))
+
+		// Nothing expires when compaction is disabled.
+		c = newMemCache(time.Minute, 0, 1, nil)
+		require.NoError(t, c.Add(ctx, "foo", []byte("1"), nil))
+		time.Sleep(time.Hour * 2)
+		require.Equal(t, service.ErrKeyAlreadyExists, c.Add(ctx, "foo", []byte("2"), nil))
+	})
+}
+
+func TestMemoryCacheCompactionOnRejectedAdd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+
+		c := newMemCache(time.Minute, time.Minute*5, 1, map[string]string{"foo": "bar"})
+		require.NoError(t, c.Add(ctx, "expires", []byte("1"), nil))
+
+		time.Sleep(time.Minute * 6)
+
+		// This should trigger compaction.
+		require.Equal(t, service.ErrKeyAlreadyExists, c.Add(ctx, "foo", []byte("2"), nil))
+		assert.NotContains(t, c.shards[0].items, "expires")
+		assert.Contains(t, c.shards[0].items, "foo")
+	})
 }
 
 func TestMemoryCacheInitValues(t *testing.T) {
