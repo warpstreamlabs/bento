@@ -125,7 +125,7 @@ By default Bento will use a shared credentials file when connecting to AWS servi
 
 This output benefits from sending multiple messages in flight in parallel for improved performance. You can tune the max number of in flight messages (or message batches) with the field `max_in_flight`.
 
-This output benefits from sending messages as a batch for improved performance. Batches can be formed at both the input and output level. You can find out more [in this doc](/docs/configuration/batching).
+This output benefits from sending messages as a batch for improved performance. Batches can be formed at both the input and output level. You can find out more [in this doc](/docs/configuration/batching). A batch of more than 25 messages, or with several messages for the same primary key, is written with more than one `BatchWriteItem` request, as DynamoDB doesn't accept it in a single one.
 
 
 ## Examples

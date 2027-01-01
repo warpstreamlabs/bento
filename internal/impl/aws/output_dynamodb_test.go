@@ -4,6 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"hash/crc32"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -1041,4 +1046,280 @@ json_map_columns:
 	}
 
 	assert.Equal(t, expected, request)
+}
+
+func TestDynamoDBChunkWriteRequests(t *testing.T) {
+	t.Parallel()
+
+	str := func(v string) types.AttributeValue { return &types.AttributeValueMemberS{Value: v} }
+	num := func(v string) types.AttributeValue { return &types.AttributeValueMemberN{Value: v} }
+	put := func(pk, sk types.AttributeValue) types.WriteRequest {
+		return types.WriteRequest{PutRequest: &types.PutRequest{
+			Item: map[string]types.AttributeValue{"pk": pk, "sk": sk, "content": str("same")},
+		}}
+	}
+	del := func(pk, sk types.AttributeValue) types.WriteRequest {
+		return types.WriteRequest{DeleteRequest: &types.DeleteRequest{
+			Key: map[string]types.AttributeValue{"pk": pk, "sk": sk},
+		}}
+	}
+	unique := func(n int) (reqs []types.WriteRequest) {
+		for i := range n {
+			reqs = append(reqs, put(str("a"), num(strconv.Itoa(i))))
+		}
+		return
+	}
+	indexes := func(from, to int) (res []int) {
+		for i := from; i < to; i++ {
+			res = append(res, i)
+		}
+		return
+	}
+
+	tests := map[string]struct {
+		keyNames []string
+		reqs     []types.WriteRequest
+		expected [][]int
+	}{
+		"no requests": {
+			keyNames: []string{"pk", "sk"},
+		},
+		"exactly the limit": {
+			keyNames: []string{"pk", "sk"},
+			reqs:     unique(25),
+			expected: [][]int{indexes(0, 25)},
+		},
+		"over the limit": {
+			keyNames: []string{"pk", "sk"},
+			reqs:     unique(60),
+			expected: [][]int{indexes(0, 25), indexes(25, 50), indexes(50, 60)},
+		},
+		"skips messages that failed construction": {
+			keyNames: []string{"pk", "sk"},
+			reqs:     append([]types.WriteRequest{{}, put(str("b"), num("1")), {}}, unique(25)...),
+			expected: [][]int{append([]int{1}, indexes(3, 27)...), {27}},
+		},
+		"repeated key starts a new chunk": {
+			keyNames: []string{"pk", "sk"},
+			reqs: []types.WriteRequest{
+				put(str("a"), num("1")),
+				put(str("b"), num("1")),
+				del(str("a"), num("1")),
+				put(str("b"), num("1")),
+				put(str("a"), num("1")),
+			},
+			expected: [][]int{{0, 1}, {2, 3}, {4}},
+		},
+		"keys that only look alike": {
+			keyNames: []string{"pk", "sk"},
+			reqs: []types.WriteRequest{
+				put(str("a"), num("1")),
+				put(str("a"), num("2")),
+				put(str("a"), str("1")),
+				put(str(`a"S"`), str("b")),
+				put(str("a"), str(`"S"b`)),
+			},
+			expected: [][]int{indexes(0, 5)},
+		},
+		"unknown key schema": {
+			reqs: []types.WriteRequest{
+				put(str("a"), num("1")),
+				put(str("a"), num("1")),
+			},
+			expected: [][]int{{0, 1}},
+		},
+		"missing key attribute": {
+			keyNames: []string{"nope"},
+			reqs: []types.WriteRequest{
+				put(str("a"), num("1")),
+				put(str("a"), num("1")),
+			},
+			expected: [][]int{{0, 1}},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			d := &dynamoDBWriter{keyNames: test.keyNames}
+			assert.Equal(t, test.expected, d.chunkWriteRequests(test.reqs))
+		})
+	}
+}
+
+func TestDynamoDBWriteBatchFailedChunk(t *testing.T) {
+	t.Parallel()
+
+	db := testDDBOWriter(t, `
+table: FooTable
+json_map_columns:
+  "": .
+max_retries: 1
+backoff:
+  initial_interval: 1ms
+  max_interval: 1ms
+`)
+
+	rejectErr := errors.New("item rejected")
+
+	idOf := func(item map[string]types.AttributeValue) string {
+		return item["id"].(*types.AttributeValueMemberS).Value
+	}
+
+	var batchSizes []int
+	var puts []string
+	db.client = &mockDynamoDB{
+		fn: func(input *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
+			id := idOf(input.Item)
+			puts = append(puts, id)
+			if id == "30" {
+				return nil, rejectErr
+			}
+			return &dynamodb.PutItemOutput{}, nil
+		},
+		batchFn: func(input *dynamodb.BatchWriteItemInput) (*dynamodb.BatchWriteItemOutput, error) {
+			reqs := input.RequestItems["FooTable"]
+			batchSizes = append(batchSizes, len(reqs))
+			switch idOf(reqs[0].PutRequest.Item) {
+			case "25":
+				// The second chunk is rejected because of one item.
+				return nil, errors.New("batch rejected")
+			case "50":
+				// Nothing in the third chunk is ever processed.
+				return &dynamodb.BatchWriteItemOutput{UnprocessedItems: input.RequestItems}, nil
+			}
+			return &dynamodb.BatchWriteItemOutput{}, nil
+		},
+	}
+
+	var batch service.MessageBatch
+	for i := range 62 {
+		if i == 61 {
+			batch = append(batch, service.NewMessage([]byte(`not-json`)))
+			continue
+		}
+		batch = append(batch, service.NewMessage(fmt.Appendf(nil, `{"id":"%v"}`, i)))
+	}
+	indexer := batch.Index()
+
+	err := db.WriteBatch(context.Background(), batch)
+	require.EqualError(t, err, "batch rejected")
+
+	var batchErr *service.BatchError
+	require.ErrorAs(t, err, &batchErr)
+
+	failed := map[int]string{}
+	batchErr.WalkMessagesIndexedBy(indexer, func(i int, _ *service.Message, err error) bool {
+		if err != nil {
+			failed[i] = err.Error()
+		}
+		return true
+	})
+
+	// Only the rejected item, the unprocessed chunk and the message that failed
+	// construction are nacked.
+	require.Len(t, failed, 1+11+1)
+	assert.Equal(t, "item rejected", failed[30])
+	for i := 50; i < 61; i++ {
+		assert.Equal(t, "failed to set 11 items", failed[i])
+	}
+	assert.Contains(t, failed, 61)
+
+	// 25 + 25 + 11, with one retry of the last.
+	assert.Equal(t, []int{25, 25, 11, 11}, batchSizes)
+
+	// Only the second chunk is sent individually, along with one retry of the
+	// rejected item.
+	require.Len(t, puts, 26)
+	assert.Equal(t, "25", puts[0])
+	assert.Equal(t, "30", puts[25])
+}
+
+// Connects to a server that enforces the BatchWriteItem limits, in order to
+// cover reading the key schema of the table.
+func TestDynamoDBWriteBatchRespectsLimits(t *testing.T) {
+	t.Parallel()
+
+	stored := map[string]string{}
+	var batchSizes []int
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		respond := func(status int, body string) {
+			w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+			w.Header().Set("X-Amz-Crc32", strconv.FormatUint(uint64(crc32.ChecksumIEEE([]byte(body))), 10))
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}
+		reject := func(msg string) {
+			respond(http.StatusBadRequest, fmt.Sprintf(`{"__type":"com.amazon.coral.validate#ValidationException","message":%q}`, msg))
+		}
+
+		switch target := r.Header.Get("X-Amz-Target"); target {
+		case "DynamoDB_20120810.DescribeTable":
+			respond(http.StatusOK, `{"Table":{"TableName":"FooTable","TableStatus":"ACTIVE","KeySchema":[{"AttributeName":"id","KeyType":"HASH"}]}}`)
+		case "DynamoDB_20120810.BatchWriteItem":
+			var body struct {
+				RequestItems map[string][]struct {
+					PutRequest struct {
+						Item map[string]struct{ S string }
+					}
+				}
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				reject(err.Error())
+				return
+			}
+
+			reqs := body.RequestItems["FooTable"]
+			if len(reqs) > 25 {
+				reject("Too many items requested for the BatchWriteItem call")
+				return
+			}
+			seen := map[string]bool{}
+			for _, req := range reqs {
+				id := req.PutRequest.Item["id"].S
+				if seen[id] {
+					reject("Provided list of item keys contains duplicates")
+					return
+				}
+				seen[id] = true
+			}
+
+			batchSizes = append(batchSizes, len(reqs))
+			for _, req := range reqs {
+				stored[req.PutRequest.Item["id"].S] = req.PutRequest.Item["content"].S
+			}
+			respond(http.StatusOK, `{"UnprocessedItems":{}}`)
+		default:
+			t.Errorf("unexpected request: %v", target)
+			reject("unexpected")
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	db := testDDBOWriter(t, fmt.Sprintf(`
+table: FooTable
+json_map_columns:
+  "": .
+endpoint: %v
+region: us-east-1
+credentials:
+  id: xxxxx
+  secret: xxxxx
+  token: xxxxx
+`, server.URL))
+	require.NoError(t, db.Connect(context.Background()))
+
+	var batch service.MessageBatch
+	expected := map[string]string{}
+	for i := range 40 {
+		id := strconv.Itoa(i)
+		batch = append(batch, service.NewMessage(fmt.Appendf(nil, `{"id":%q,"content":"first"}`, id)))
+		expected[id] = "first"
+	}
+	batch = append(batch, service.NewMessage([]byte(`{"id":"39","content":"second"}`)))
+	expected["39"] = "second"
+
+	require.NoError(t, db.WriteBatch(context.Background(), batch))
+	assert.Equal(t, []int{25, 15, 1}, batchSizes)
+	assert.Equal(t, expected, stored)
 }

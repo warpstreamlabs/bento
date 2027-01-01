@@ -31,6 +31,7 @@ All notable changes to this project will be documented in this file.
  - `grpc_client` input with `rpc_type: bidi` now returns the server's error when a stream fails, instead of hiding it and leaving a goroutine behind on each reconnect @ilyalavrenov
  - An output's `batching.period` now restarts after every flush. A flush on `count` or `byte_size` used to leave the previous period deadline armed, so it fired early and sent a small partial batch
  - Processor and output spans of failed messages now set the span status to `Error`, so tracing backends such as Jaeger and Grafana Tempo show them as errors @piratecarrot
+ - The `aws_dynamodb` output now splits a batch into `BatchWriteItem` requests of at most 25 items, with no repeated primary key in one request, instead of sending a request that DynamoDB rejects and then writing every item on its own @jssrom
 
 ## 1.23.0 - 2026-11-16
 
