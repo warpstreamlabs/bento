@@ -2,6 +2,7 @@ package nats
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -44,6 +45,10 @@ type siConfig struct {
 
 func siConfigFromParsed(pConf *service.ParsedConfig, mgr *service.Resources) (conf siConfig, err error) {
 	if conf.connDetails, err = connectionDetailsFromParsed(pConf, mgr); err != nil {
+		return
+	}
+	if conf.connDetails.inboxPrefix != "" {
+		err = errors.New("inbox_prefix is not supported by nats_stream; leave it unset or empty")
 		return
 	}
 	if conf.ClusterID, err = pConf.FieldString(siFieldClusterID); err != nil {
@@ -102,7 +107,7 @@ This input adds the following metadata fields to each message:
 You can access these metadata fields using [function interpolation](/docs/configuration/interpolation#bloblang-queries).
 
 `+authDescription()).
-		Fields(connectionHeadFields()...).
+		Fields(natsStreamConnectionHeadFields()...).
 		Fields(
 			service.NewStringField(siFieldClusterID).
 				Description("The ID of the cluster to consume from."),

@@ -234,18 +234,17 @@ func (j *jetStreamReader) Connect(ctx context.Context) (err error) {
 		return err
 	}
 
-	if j.bind && j.stream != "" && j.durable != "" {
+	boundConsumer := j.bind && j.stream != "" && j.durable != ""
+	if boundConsumer {
 		info, err := jCtx.ConsumerInfo(j.stream, j.durable)
 		if err != nil {
 			return err
 		}
 
-		if j.subject == "" {
-			if info.Config.DeliverSubject != "" {
-				j.subject = info.Config.DeliverSubject
-			} else if info.Config.FilterSubject != "" {
-				j.subject = info.Config.FilterSubject
-			}
+		if j.subject == "" || (info.Config.DeliverSubject != "" && j.subject == info.Config.DeliverSubject) {
+			// nats.go expects the filter subject here, and subscribes to the
+			// pre-provisioned consumer's exact delivery subject after binding.
+			j.subject = info.Config.FilterSubject
 		}
 
 		j.pull = info.Config.DeliverSubject == ""
@@ -263,15 +262,17 @@ func (j *jetStreamReader) Connect(ctx context.Context) (err error) {
 		if j.durable != "" {
 			options = append(options, nats.Durable(j.durable))
 		}
-		options = append(options, j.deliverOpt)
-		if j.ackWait > 0 {
-			options = append(options, nats.AckWait(j.ackWait))
-		}
-		if j.maxAckPending != 0 {
-			options = append(options, nats.MaxAckPending(j.maxAckPending))
+		if !boundConsumer {
+			options = append(options, j.deliverOpt)
+			if j.ackWait > 0 {
+				options = append(options, nats.AckWait(j.ackWait))
+			}
+			if j.maxAckPending != 0 {
+				options = append(options, nats.MaxAckPending(j.maxAckPending))
+			}
 		}
 
-		if j.bind && j.stream != "" && j.durable != "" {
+		if boundConsumer {
 			options = append(options, nats.Bind(j.stream, j.durable))
 		} else if j.stream != "" {
 			options = append(options, nats.BindStream(j.stream))

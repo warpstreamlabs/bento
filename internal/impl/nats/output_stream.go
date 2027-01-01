@@ -35,6 +35,10 @@ func soConfigFromParsed(pConf *service.ParsedConfig, mgr *service.Resources) (co
 	if conf.connDetails, err = connectionDetailsFromParsed(pConf, mgr); err != nil {
 		return
 	}
+	if conf.connDetails.inboxPrefix != "" {
+		err = errors.New("inbox_prefix is not supported by nats_stream; leave it unset or empty")
+		return
+	}
 	if conf.ClusterID, err = pConf.FieldString(soFieldClusterID); err != nil {
 		return
 	}
@@ -58,7 +62,7 @@ The NATS Streaming Server is being deprecated. Critical bug fixes and security f
 :::
 
 `+authDescription()+service.OutputPerformanceDocs(true, false)).
-		Fields(connectionHeadFields()...).
+		Fields(natsStreamConnectionHeadFields()...).
 		Fields(
 			service.NewStringField(soFieldClusterID).
 				Description("The cluster ID to publish to."),
