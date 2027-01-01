@@ -24,7 +24,13 @@ Archive:  uppercase.bpz
   4903691                     2 files
 ```
 
-To create one, simply zip a folder containing the manifest and your wasm
+To create one, zip the manifest and your WASM file together:
+
+```sh
+zip -j my-plugin.bpz ./my-plugin/plugin.yaml ./my-plugin/plugin.wasm
+```
+
+`plugin.yaml` must be at the root of the archive. Zipping the `my-plugin` folder itself nests the files as `my-plugin/plugin.yaml`, which fails to load. The `-j` flag avoids this by leaving folder names out of the archive.
 
 ## Why use a custom format?
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -62,17 +63,17 @@ func (rt *WazeroRuntime) Register(manifest *runtime.Manifest, source runtime.Sou
 		return nil, err
 	}
 
-	path := conf.Path
-	if path == "" {
-		path = "plugin.wasm"
+	wasmPath := conf.Path
+	if wasmPath == "" {
+		wasmPath = "plugin.wasm"
 	}
 
 	var wasm []byte
 	switch s := source.(type) {
 	case runtime.DirSource:
-		wasm, err = ifs.ReadFile(ifs.OS(), filepath.Join(string(s), path))
+		wasm, err = ifs.ReadFile(ifs.OS(), filepath.Join(string(s), wasmPath))
 	case runtime.FSSource:
-		wasm, err = fs.ReadFile(s.FS, path)
+		wasm, err = fs.ReadFile(s.FS, path.Clean(wasmPath))
 	case runtime.ByteSource:
 		wasm = s
 	default:
