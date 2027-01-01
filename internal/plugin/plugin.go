@@ -98,6 +98,7 @@ func InitPlugins(ctx context.Context, env *bundle.Environment, rt runtime.Runtim
 		if err := plugin.RegisterWith(env); err != nil {
 			return nil, fmt.Errorf("plugin %v: failed to register with environment: %w", manifest.Name, err)
 		}
+
 	}
 
 	return lints, nil

@@ -12,7 +12,7 @@ Plugins are an experimental feature. The manifest, the Go PDK, and the ABI may c
 Bento's WebAssembly (WASM) plugin system allows you to dynamically extend the component library with your own custom processors. Instead of recompiling the core binary, you can define processors as standalone modules that load directly at runtime.
 
 Bento plugins consist of either:
-- two files within a dedicated directory, 
+- two files within a dedicated directory,
 	```
 	my-plugin/
 	├── plugin.yaml  # Plugin manifest (required)
@@ -27,7 +27,7 @@ Load the plugin with `-p` (or `--plugin`):
 bento -p ./my-plugin -c config.yaml
 ```
 
-Additionally, The `-p` flag can be used multiple times to load multiple plugins.
+The `-p` flag can be used multiple times to load multiple plugins.
 
 ```sh
 bento -p uppercase.bpz -p ./my-plugin -c config.yaml
