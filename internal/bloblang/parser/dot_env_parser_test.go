@@ -89,3 +89,31 @@ FIFTH =
 		})
 	}
 }
+
+func TestParseDotEnvFileWindows(t *testing.T) {
+	tests := map[string]struct {
+		input  string
+		result map[string]string
+	}{
+		"CRLF line endings": {
+			input:  "FOO=bar\r\nBAZ=\"buz\"\r\nBEV = qux # Cool\r\nEMPTY=\r\n",
+			result: map[string]string{"FOO": "bar", "BAZ": "buz", "BEV": "qux", "EMPTY": ""},
+		},
+		"CRLF blank and comment lines": {
+			input:  "# Meow\r\n\r\nFOO=bar\r\n\r\nBAZ=buz\r\n\r\n",
+			result: map[string]string{"FOO": "bar", "BAZ": "buz"},
+		},
+		"byte order mark": {
+			input:  "\uFEFFFOO=bar\nBAZ=buz\n",
+			result: map[string]string{"FOO": "bar", "BAZ": "buz"},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			vars, err := ParseDotEnvFile([]byte(test.input))
+			require.NoError(t, err)
+			assert.Equal(t, test.result, vars)
+		})
+	}
+}

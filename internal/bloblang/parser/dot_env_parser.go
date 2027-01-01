@@ -2,6 +2,7 @@ package parser
 
 import (
 	"fmt"
+	"strings"
 )
 
 var dotEnvParser = func() Func[map[string]string] {
@@ -10,14 +11,15 @@ var dotEnvParser = func() Func[map[string]string] {
 		Optional(SpacesAndTabs),
 		charEquals,
 		Optional(SpacesAndTabs),
-		Optional(OneOf(TripleQuoteString, QuotedString, NotInSet('#', ' ', '\n'))),
+		Optional(OneOf(TripleQuoteString, QuotedString, NotInSet('#', ' ', '\r', '\n'))),
 		Optional(SpacesAndTabs),
 	)
 
 	envFileParser := Delimited(
 		Expect(OneOf(
 			assignmentParser,
-			ZeroedFuncAs[string, []string](SpacesAndTabs),
+			// Includes the carriage return of a blank line that ends in CRLF.
+			ZeroedFuncAs[string, []string](InSet(' ', '\t', '\r')),
 			ZeroedFuncAs[any, []string](EmptyLine),
 			ZeroedFuncAs[any, []string](EndOfInput),
 			ZeroedFuncAs[[]any, []string](Sequence(
@@ -47,7 +49,9 @@ var dotEnvParser = func() Func[map[string]string] {
 // ParseDotEnvFile attempts to parse a .env file containing environment variable
 // assignments, and returns either a map of key/value assignments or an error.
 func ParseDotEnvFile(envFileBytes []byte) (map[string]string, error) {
-	input := string(envFileBytes)
+	// Editors on Windows may start the file with a byte order mark, which would
+	// otherwise become part of the first variable name.
+	input := strings.TrimPrefix(string(envFileBytes), "\uFEFF")
 	res := dotEnvParser([]rune(input))
 	if res.Err != nil {
 		line, _ := LineAndColOf([]rune(input), res.Err.Input)
