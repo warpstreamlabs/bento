@@ -38,7 +38,7 @@ Type: `string`
 
 ### `schema_path`
 
-The path of a schema document to apply. Use either this or the `schema` field.
+The path of a schema document to apply, as a `file://`, `http://` or `https://` URL. Use either this or the `schema` field.
 
 
 Type: `string`  

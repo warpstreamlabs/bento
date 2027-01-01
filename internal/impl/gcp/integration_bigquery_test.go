@@ -3,8 +3,11 @@ package gcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -14,6 +17,7 @@ import (
 	dockernetwork "github.com/moby/moby/api/types/network"
 	"github.com/ory/dockertest/v4"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 
 	"github.com/warpstreamlabs/bento/public/service"
@@ -221,5 +225,137 @@ func testBigQueryInput(t *testing.T, ctx context.Context, bigqueryDockerAddress 
 		require.NoError(t, err)
 
 		require.JSONEq(t, expected, string(msgBytes))
+	}
+}
+
+// Two projects: the dataset lives in data-project and load jobs run in
+// job-project. The emulator looks up the destination dataset in the job's
+// project, though it writes to destinationTable.projectId, so job-project also
+// holds a test_dataset, which must stay empty.
+var testIntBQJobProjectSeedYAML = `
+projects:
+  - id: data-project
+    datasets:
+      - id: test_dataset
+        tables:
+          - id: test_table
+            columns:
+              - name: name
+                type: STRING
+              - name: age
+                type: INTEGER
+  - id: job-project
+    datasets:
+      - id: test_dataset
+        tables:
+          - id: test_table
+            columns:
+              - name: name
+                type: STRING
+              - name: age
+                type: INTEGER
+`
+
+func TestIntegrationBigQueryOutputJobProject(t *testing.T) {
+	integration.CheckSkip(t)
+
+	ctx := t.Context()
+
+	maxWait := 30 * time.Second
+	if deadline, ok := t.Deadline(); ok {
+		maxWait = time.Until(deadline) - 100*time.Millisecond
+	}
+
+	seedDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(seedDir, "data.yaml"), []byte(testIntBQJobProjectSeedYAML), 0o644))
+
+	pool := dockertest.NewPoolT(t, "", dockertest.WithMaxWait(maxWait))
+
+	if runtime.GOOS == "darwin" {
+		pullAMD64(t, pool, "ghcr.io/goccy/bigquery-emulator:latest")
+	}
+
+	resource := pool.RunT(t, "ghcr.io/goccy/bigquery-emulator",
+		dockertest.WithTag("latest"),
+		dockertest.WithContainerConfig(func(c *dockercontainer.Config) {
+			c.ExposedPorts = dockernetwork.PortSet{
+				dockernetwork.MustParsePort("9050/tcp"): {},
+				dockernetwork.MustParsePort("9060/tcp"): {},
+			}
+		}),
+		dockertest.WithMounts([]string{seedDir + ":/seed"}),
+		dockertest.WithCmd([]string{"--project", "job-project", "--data-from-yaml", "/seed/data.yaml"}),
+		dockertest.WithoutReuse(),
+	)
+
+	endpoint := fmt.Sprintf("http://%s", resource.GetHostPort("9050/tcp"))
+
+	dataClient, err := bigquery.NewClient(ctx, "data-project", option.WithEndpoint(endpoint), option.WithoutAuthentication())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = dataClient.Close() })
+
+	table := dataClient.Dataset("test_dataset").Table("test_table")
+	require.NoError(t, pool.Retry(ctx, 0, func() error {
+		_, err := table.Metadata(ctx)
+		return err
+	}))
+
+	output, err := newGCPBigQueryOutput(gcpBigQueryConfFromYAML(t, `
+project: data-project
+job_project: job-project
+dataset: test_dataset
+table: test_table
+`), nil)
+	require.NoError(t, err)
+	output.clientURL = gcpBQClientURL(endpoint)
+
+	require.NoError(t, output.Connect(ctx))
+	t.Cleanup(func() { _ = output.Close(context.Background()) })
+
+	require.NoError(t, output.WriteBatch(ctx, service.MessageBatch{
+		service.NewMessage([]byte(`{"name":"Claire","age":45}`)),
+	}))
+
+	// The load job ran in job-project and none ran in data-project.
+	jobClient, err := bigquery.NewClient(ctx, "job-project", option.WithEndpoint(endpoint), option.WithoutAuthentication())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jobClient.Close() })
+
+	require.Equal(t, 1, countBigQueryJobs(t, jobClient))
+	require.Equal(t, 0, countBigQueryJobs(t, dataClient))
+
+	// The rows were written to the table in data-project only. Read them with
+	// queries, as the emulator's tabledata.list ignores the project.
+	require.Equal(t, [][]bigquery.Value{{"Claire", int64(45)}}, queryBigQueryRows(t, dataClient, "data-project.test_dataset.test_table"))
+	require.Empty(t, queryBigQueryRows(t, dataClient, "job-project.test_dataset.test_table"))
+}
+
+func queryBigQueryRows(t *testing.T, client *bigquery.Client, table string) (rows [][]bigquery.Value) {
+	t.Helper()
+
+	it, err := client.Query("SELECT name, age FROM `" + table + "`").Read(t.Context())
+	require.NoError(t, err)
+	for {
+		var row []bigquery.Value
+		err := it.Next(&row)
+		if errors.Is(err, iterator.Done) {
+			return rows
+		}
+		require.NoError(t, err)
+		rows = append(rows, row)
+	}
+}
+
+func countBigQueryJobs(t *testing.T, client *bigquery.Client) (n int) {
+	t.Helper()
+
+	jobs := client.Jobs(t.Context())
+	for {
+		_, err := jobs.Next()
+		if errors.Is(err, iterator.Done) {
+			return n
+		}
+		require.NoError(t, err)
+		n++
 	}
 }

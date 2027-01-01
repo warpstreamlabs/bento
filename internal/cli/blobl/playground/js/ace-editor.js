@@ -1,5 +1,6 @@
 const THEME_BENTO = "ace/theme/bento";
-const MODE_JSON = "ace/mode/json";
+const MODE_JSON = "ace/mode/bento_json";
+const MODE_TEXT = "ace/mode/text";
 const MODE_BLOBLANG = "ace/mode/bloblang";
 const STORAGE_KEY = "bloblang-playground-state";
 
@@ -8,6 +9,7 @@ const DOM_IDS = {
   fallbackInput: "fallbackInput",
   aceMapping: "aceMapping",
   fallbackMapping: "fallbackMapping",
+  aceOutput: "aceOutput",
 };
 
 class EditorManager {
@@ -18,6 +20,7 @@ class EditorManager {
     this.callbacks = {};
     this.aceInputEditor = null;
     this.aceMappingEditor = null;
+    this.aceOutputEditor = null;
 
     // Uses the injected syntax from the HTML template (server mode) or WASM function
     this.bloblangSyntax = null;
@@ -43,10 +46,12 @@ class EditorManager {
     ace.define(THEME_BENTO, function (require, exports, module) {
       exports.cssClass = "ace-bento";
     });
+    this.defineJsonMode();
 
     try {
       this.configureInputEditor();
       this.configureMappingEditor();
+      this.configureOutputEditor();
       this.registerEditorChangeHandlers();
       this.loadSyntaxAsync();
     } catch (error) {
@@ -93,6 +98,33 @@ class EditorManager {
     this.setupTheme();
     this.configureAutocompletion();
     this.refreshSyntaxHighlighting();
+  }
+
+  defineJsonMode() {
+    ace.define(MODE_JSON, function (require, exports, module) {
+      const oop = require("ace/lib/oop");
+      const JsonMode = require("ace/mode/json").Mode;
+      const JsonHighlightRules =
+        require("ace/mode/json_highlight_rules").JsonHighlightRules;
+
+      const BentoJsonHighlightRules = function () {
+        JsonHighlightRules.call(this);
+        this.$rules.start.unshift({
+          token: "constant.language.null",
+          regex: "null\\b",
+        });
+      };
+      oop.inherits(BentoJsonHighlightRules, JsonHighlightRules);
+
+      const BentoJsonMode = function () {
+        JsonMode.call(this);
+        this.HighlightRules = BentoJsonHighlightRules;
+        this.$id = MODE_JSON;
+      };
+      oop.inherits(BentoJsonMode, JsonMode);
+
+      exports.Mode = BentoJsonMode;
+    });
   }
 
   setupTheme() {
@@ -151,6 +183,32 @@ class EditorManager {
     this.aceMappingEditor.setTheme(THEME_BENTO);
     this.addMappingEditorCommands(this.aceMappingEditor);
     this.configureEditorOptions(this.aceMappingEditor);
+  }
+
+  configureOutputEditor() {
+    const outputEl = this.getElement(DOM_IDS.aceOutput);
+    if (!outputEl) return;
+
+    this.aceOutputEditor = ace.edit(outputEl);
+    this.aceOutputEditor.session.setMode(MODE_JSON);
+    this.aceOutputEditor.setTheme(THEME_BENTO);
+    this.configureEditorOptions(this.aceOutputEditor);
+    this.aceOutputEditor.setOptions({
+      readOnly: true,
+      highlightActiveLine: false,
+      highlightGutterLine: false,
+    });
+    this.aceOutputEditor.renderer.$cursorLayer.element.style.display = "none";
+  }
+
+  setOutput(content, { json = false } = {}) {
+    const editor = this.aceOutputEditor;
+    if (!editor) return false;
+
+    const mode = json ? MODE_JSON : MODE_TEXT;
+    if (editor.session.$modeId !== mode) editor.session.setMode(mode);
+    editor.setValue(content, -1);
+    return true;
   }
 
   addMappingEditorCommands(editor) {

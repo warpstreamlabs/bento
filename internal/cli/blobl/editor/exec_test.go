@@ -68,3 +68,30 @@ func TestExecuteMapping(t *testing.T) {
 		})
 	}
 }
+
+func TestExecuteMappingLiteralStrings(t *testing.T) {
+	env := bloblang.GlobalEnvironment()
+
+	tests := []struct {
+		name    string
+		mapping string
+		want    string
+	}{
+		{name: "empty string", mapping: `root = ""`, want: `""`},
+		{name: "plain string", mapping: `root = "foo"`, want: `"foo"`},
+		{name: "string containing json", mapping: `root = "{\"a\":1}"`, want: `"{\"a\":1}"`},
+		{name: "html characters unescaped", mapping: `root = "<b>"`, want: `"<b>"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := executeMapping(env, `{}`, tt.mapping)
+			if result.ParseError != nil || result.MappingError != nil {
+				t.Fatalf("unexpected error: parse=%v mapping=%v", result.ParseError, result.MappingError)
+			}
+			if got := result.Result.(string); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

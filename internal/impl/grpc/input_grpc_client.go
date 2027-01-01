@@ -7,6 +7,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/Jeffail/shutdown"
 	"github.com/jhump/protoreflect/dynamic"
 
 	"github.com/warpstreamlabs/bento/public/service"
@@ -79,7 +80,7 @@ type grpcClientInput struct {
 
 	bidiChan    chan (service.MessageBatch)
 	bidiErrChan chan (error)
-	bidiCancel  context.CancelFunc
+	shutSig     *shutdown.Signaller
 
 	mgr *service.Resources
 	log *service.Logger
@@ -116,6 +117,7 @@ func newGrpcClientInputFromParsed(conf *service.ParsedConfig, mgr *service.Resou
 
 		payloadExpr: payloadExpr,
 		rateLimit:   rateLimit,
+		shutSig:     shutdown.NewSignaller(),
 		mgr:         mgr,
 		log:         mgr.Logger(),
 	}, nil
@@ -149,11 +151,7 @@ func (gci *grpcClientInput) ReadBatch(ctx context.Context) (service.MessageBatch
 		}
 
 		select {
-		case re, ok := <-gci.bidiChan:
-			if !ok {
-				gci.bidiChan = nil
-				return nil, nil, service.ErrNotConnected
-			}
+		case re := <-gci.bidiChan:
 			return re, func(rctx context.Context, res error) error {
 				return nil
 			}, nil
@@ -174,9 +172,7 @@ func (gci *grpcClientInput) Close(ctx context.Context) error {
 	if gci.reflectClient != nil {
 		gci.reflectClient.Reset()
 	}
-	if gci.bidiCancel != nil {
-		gci.bidiCancel()
-	}
+	gci.shutSig.TriggerHardStop()
 	if gci.conn != nil {
 		return gci.conn.Close()
 	}
@@ -356,8 +352,7 @@ func (gci *grpcClientInput) clientStreamHandler(ctx context.Context) (service.Me
 }
 
 func (gci *grpcClientInput) startBidi(ctx context.Context) (err error) {
-	bidiCtx, bidiCancel := context.WithCancel(ctx)
-	gci.bidiCancel = bidiCancel
+	bidiCtx, bidiCancel := gci.shutSig.HardStopCtx(ctx)
 
 	bidi, err := gci.stub.InvokeRpcBidiStream(bidiCtx, gci.method)
 	if err != nil {
@@ -365,44 +360,44 @@ func (gci *grpcClientInput) startBidi(ctx context.Context) (err error) {
 		return err
 	}
 
-	gci.bidiChan = make(chan service.MessageBatch)
-	gci.bidiErrChan = make(chan error)
+	msgChan := make(chan service.MessageBatch)
+	errChan := make(chan error, 1)
+	gci.bidiChan, gci.bidiErrChan = msgChan, errChan
 
-	go func(bidiCtx context.Context) {
+	go func() {
+		defer bidiCancel()
+
 		for {
 			resProtoMessage, err := bidi.RecvMsg()
 			if err != nil {
-				close(gci.bidiChan)
 				if err == io.EOF {
-					gci.bidiErrChan <- service.ErrNotConnected
-					return
-				} else {
-					gci.bidiErrChan <- err
-					return
+					err = service.ErrNotConnected
 				}
+				errChan <- err
+				return
 			}
 
 			dynMsg, ok := resProtoMessage.(*dynamic.Message)
 			if !ok {
-				gci.bidiErrChan <- fmt.Errorf("expected dynamic.Message but got %T", resProtoMessage)
+				errChan <- fmt.Errorf("expected dynamic.Message but got %T", resProtoMessage)
 				return
 			}
 
 			jsonBytes, err := dynMsg.MarshalJSON()
 			if err != nil {
-				gci.bidiErrChan <- fmt.Errorf("failed to marshal proto response to JSON: %w", err)
+				errChan <- fmt.Errorf("failed to marshal proto response to JSON: %w", err)
 				return
 			}
 
 			responseMsg := service.MessageBatch{service.NewMessage(jsonBytes)}
 
 			select {
-			case gci.bidiChan <- responseMsg:
+			case msgChan <- responseMsg:
 			case <-bidiCtx.Done():
 				return
 			}
 		}
-	}(bidiCtx)
+	}()
 
 	return nil
 }

@@ -227,7 +227,14 @@ func (s *TestServer) SayHelloBidi(stream grpc.BidiStreamingServer[test_server.He
 		}
 		return err
 	}
-	return nil
+
+	for {
+		if _, err := stream.Recv(); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
 }
 
 func (s *TestServer) GetReceivedMetadata() []metadata.MD {

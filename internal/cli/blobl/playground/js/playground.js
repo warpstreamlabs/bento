@@ -10,6 +10,7 @@ class BloblangPlayground {
     this.state = {
       executionMode: isServerMode ? "server" : "wasm",
       isExecuting: false,
+      outputText: null,
       executionTimeout: null,
       inputFormatMode: "format", // "format" or "minify"
       outputFormatMode: "minify", // "format" or "minify"
@@ -19,6 +20,7 @@ class BloblangPlayground {
     this.elements = {
       loadingOverlay: document.getElementById("loadingOverlay"),
       outputArea: document.getElementById("output"),
+      aceOutput: document.getElementById("aceOutput"),
       inputPanel: document.getElementById("inputPanel"),
       mappingPanel: document.getElementById("mappingPanel"),
       inputFileInput: document.getElementById("inputFileInput"),
@@ -128,8 +130,7 @@ class BloblangPlayground {
     const actions = {
       "copy-input": () => copyToClipboard(this.editor.getInput()),
       "copy-mapping": () => copyToClipboard(this.editor.getMapping()),
-      "copy-output": () =>
-        copyToClipboard(this.elements.outputArea.textContent),
+      "copy-output": () => copyToClipboard(this.getOutputText()),
       "load-input": () => this.elements.inputFileInput.click(),
       "load-mapping": () => this.elements.mappingFileInput.click(),
       "save-output": () => this.saveOutput(),
@@ -171,7 +172,7 @@ class BloblangPlayground {
 
     this.state.executionTimeout = setTimeout(() => {
       this.execute();
-    }, 300);
+    }, 500);
   }
 
   handleExecution(response) {
@@ -179,18 +180,15 @@ class BloblangPlayground {
 
     const { result, mapping_error, parse_error } = response;
 
-    if (result && result.length > 0) {
+    if (result != null) {
       this.elements.outputArea.classList.add("success");
       this.ui.updateStatus("outputStatus", "success", "Success");
       this.elements.toggleFormatOutputBtn.disabled = false;
 
       if (isValidJSON(result)) {
-        const formatted = formatJSON(result);
-        const highlighted = syntaxHighlightJSON(formatted);
-        this.elements.outputArea.innerHTML = highlighted;
-        this.elements.outputArea.classList.add("json-formatted");
+        this.renderOutput(formatJSON(result), { json: true });
       } else {
-        this.elements.outputArea.textContent = result.trim();
+        this.renderOutput(result.trim());
       }
     } else if (mapping_error && mapping_error.length > 0) {
       this.elements.toggleFormatOutputBtn.disabled = true;
@@ -211,6 +209,31 @@ class BloblangPlayground {
         "Invalid Mapping"
       );
     }
+  }
+
+  renderOutput(text, { json = false } = {}) {
+    this.state.outputText = text;
+    if (this.editor.setOutput(text, { json })) {
+      this.showOutputEditor(true);
+    } else {
+      this.elements.outputArea.textContent = text;
+    }
+  }
+
+  clearOutput() {
+    this.state.outputText = null;
+    this.showOutputEditor(false);
+  }
+
+  showOutputEditor(show) {
+    const { aceOutput, outputArea } = this.elements;
+    aceOutput.style.display = show ? "" : "none";
+    outputArea.style.display = show ? "none" : "";
+    if (show) this.editor.aceOutputEditor?.resize();
+  }
+
+  getOutputText() {
+    return this.state.outputText ?? this.elements.outputArea.textContent;
   }
 
   toggleFormat(type) {
@@ -256,10 +279,12 @@ class BloblangPlayground {
     const { inputPanel, mappingPanel, outputArea } = this.elements;
     inputPanel.classList.remove("error");
     mappingPanel.classList.remove("error");
-    outputArea.classList.remove("error", "success", "json-formatted");
+    outputArea.classList.remove("error", "success");
+    this.clearOutput();
   }
 
   handleConnectionError(error) {
+    this.clearOutput();
     const timeSinceFirstExecution = this.state.firstExecutionStartTime
       ? Date.now() - this.state.firstExecutionStartTime
       : 0;
@@ -314,18 +339,16 @@ class BloblangPlayground {
   }
 
   formatOutput() {
-    const formatted = formatJSON(this.elements.outputArea.textContent);
-    if (formatted !== this.elements.outputArea.textContent) {
-      this.elements.outputArea.innerHTML = syntaxHighlightJSON(formatted);
-      this.elements.outputArea.classList.add("json-formatted");
+    const formatted = formatJSON(this.getOutputText());
+    if (formatted !== this.getOutputText()) {
+      this.renderOutput(formatted, { json: true });
     }
   }
 
   minifyOutput() {
-    const minified = minifyJSON(this.elements.outputArea.textContent);
-    if (minified !== this.elements.outputArea.textContent) {
-      this.elements.outputArea.innerHTML = syntaxHighlightJSON(minified);
-      this.elements.outputArea.classList.remove("json-formatted");
+    const minified = minifyJSON(this.getOutputText());
+    if (minified !== this.getOutputText()) {
+      this.renderOutput(minified, { json: true });
     }
   }
 
@@ -339,7 +362,7 @@ class BloblangPlayground {
   }
 
   async saveOutput() {
-    const output = this.elements.outputArea.textContent;
+    const output = this.getOutputText();
     const timestamp = new Date().toISOString().slice(0, 19).replace(/[:.]/g, "-");
     downloadFile(output, `bloblang-output-${timestamp}.txt`, "text/plain");
   }

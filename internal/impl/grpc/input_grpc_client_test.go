@@ -244,6 +244,36 @@ func TestGrpcClientInputBidi(t *testing.T) {
 
 }
 
+func TestGrpcClientInputBidiServerError(t *testing.T) {
+	testServer := test_server.StartGRPCServer(t, test_server.WithReflection(), test_server.WithReturnErrors())
+	t.Cleanup(testServer.Stop)
+
+	yamlConf := fmt.Sprintf(`
+address: localhost:%v
+service: helloworld.Greeter
+method: SayHelloBidi
+rpc_type: bidi
+reflection: true
+`, testServer.Port)
+
+	pConf, err := grpcClientInputSpec().ParseYAML(yamlConf, nil)
+	require.NoError(t, err)
+
+	input, err := newGrpcClientInputFromParsed(pConf, service.MockResources())
+	require.NoError(t, err)
+
+	ctx, done := context.WithTimeout(context.Background(), 10*time.Second)
+	defer done()
+
+	require.NoError(t, input.Connect(ctx))
+	t.Cleanup(func() { _ = input.Close(context.Background()) })
+
+	for range 10 {
+		_, _, err = input.ReadBatch(ctx)
+		require.ErrorContains(t, err, "ERROR :(")
+	}
+}
+
 func TestGrpcClientInputRateLimit(t *testing.T) {
 	testServer := test_server.StartGRPCServer(t, test_server.WithReflection())
 	t.Cleanup(testServer.Stop)

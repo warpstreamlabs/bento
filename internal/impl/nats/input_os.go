@@ -12,11 +12,10 @@ import (
 )
 
 const (
-	osiBucketField         = "bucket"
-	osiIgnoreDeletesField  = "ignore_deletes"
-	osiIncludeHistoryField = "include_history"
-	osiMetadataOnlyField   = "meta_only"
-	osiTest                = "test"
+	osiBucketField        = "bucket"
+	osiIgnoreDeletesField = "ignore_deletes"
+	osiMetadataOnlyField  = "meta_only"
+	osiTest               = "test"
 )
 
 func natsOSInputConfig() *service.ConfigSpec {
@@ -44,9 +43,19 @@ This input adds the following metadata fields to each message:
 
 ` + "```" + `
 
+When an object is deleted, a message with an empty body is emitted, with ` + "`nats_object_store_deleted`" + ` set to ` + "`true`" + `. Set ` + "`ignore_deletes`" + ` to skip these messages.
+
 ` + connectionNameDescription() + authDescription()).
 		Fields(Docs("object store", []*service.ConfigField{
 			service.NewAutoRetryNacksToggleField(),
+			service.NewBoolField(osiIgnoreDeletesField).
+				Description("Do not emit messages for deleted objects.").
+				Default(false).
+				Advanced(),
+			service.NewBoolField(osiMetadataOnlyField).
+				Description("Emit only the metadata of each object, with an empty message body, without fetching the object content.").
+				Default(false).
+				Advanced(),
 		}...)...)
 }
 
@@ -69,8 +78,10 @@ func init() {
 //------------------------------------------------------------------------------
 
 type osInput struct {
-	connDetails connectionDetails
-	bucket      string
+	connDetails   connectionDetails
+	bucket        string
+	ignoreDeletes bool
+	metaOnly      bool
 
 	log     *service.Logger
 	shutSig *shutdown.Signaller
@@ -93,6 +104,14 @@ func newOSInput(conf *service.ParsedConfig, mgr *service.Resources) (*osInput, e
 	}
 
 	if osi.bucket, err = conf.FieldString(osiBucketField); err != nil {
+		return nil, err
+	}
+
+	if osi.ignoreDeletes, err = conf.FieldBool(osiIgnoreDeletesField); err != nil {
+		return nil, err
+	}
+
+	if osi.metaOnly, err = conf.FieldBool(osiMetadataOnlyField); err != nil {
 		return nil, err
 	}
 
@@ -134,7 +153,12 @@ func (osi *osInput) Connect(ctx context.Context) (err error) {
 		return err
 	}
 
-	osi.watcher, err = osi.os.Watch(ctx, nil)
+	var watchOpts []jetstream.WatchOpt
+	if osi.ignoreDeletes {
+		watchOpts = append(watchOpts, jetstream.IgnoreDeletes())
+	}
+
+	osi.watcher, err = osi.os.Watch(ctx, watchOpts...)
 	if err != nil {
 		return err
 	}
@@ -210,10 +234,16 @@ func (osi *osInput) disconnect() {
 }
 
 func (osi *osInput) newMessageFromObjectInfo(ctx context.Context, object *jetstream.ObjectInfo) (*service.Message, error) {
-
-	objectBytes, err := osi.os.GetBytes(ctx, object.Name)
-	if err != nil {
-		return nil, err
+	// Deleted objects are emitted with an empty body: Delete purges the
+	// object's chunks and zeroes the size on the delete marker, so the
+	// payload cannot be retrieved afterwards, even with
+	// jetstream.GetObjectShowDeleted.
+	var objectBytes []byte
+	if !osi.metaOnly && !object.Deleted {
+		var err error
+		if objectBytes, err = osi.os.GetBytes(ctx, object.Name); err != nil {
+			return nil, err
+		}
 	}
 
 	msg := service.NewMessage(objectBytes)
