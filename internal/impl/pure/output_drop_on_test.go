@@ -2,6 +2,7 @@ package pure_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -309,6 +310,77 @@ drop_on:
 	<-time.After(time.Second)
 
 	assert.Equal(t, []string{"first", "second"}, wsReceived)
+}
+
+func TestDropOnBackpressureLateResponse(t *testing.T) {
+	ctx, done := context.WithTimeout(context.Background(), time.Second*30)
+	defer done()
+
+	// The child accepts messages without waiting for earlier ones to finish.
+	childChan := make(chan message.Transaction, 2)
+	mgr := bmock.NewManager()
+	mgr.Outputs["foo"] = func(_ context.Context, ts message.Transaction) error {
+		childChan <- ts
+		return nil
+	}
+
+	d, err := mgr.NewOutput(parseYAMLOutputConf(t, `
+drop_on:
+  back_pressure: 500ms
+  output:
+    resource: foo
+`))
+	require.NoError(t, err)
+
+	tChan := make(chan message.Transaction)
+	require.NoError(t, d.Consume(tChan))
+	t.Cleanup(func() {
+		d.TriggerCloseNow()
+		assert.NoError(t, d.WaitForClose(context.Background()))
+	})
+
+	send := func(msg string) (childTran message.Transaction, rChan chan error) {
+		t.Helper()
+
+		rChan = make(chan error, 1)
+		select {
+		case tChan <- message.NewTransaction(message.QuickBatch([][]byte{[]byte(msg)}), rChan):
+		case <-ctx.Done():
+			t.Fatal("timed out")
+		}
+		select {
+		case childTran = <-childChan:
+		case <-ctx.Done():
+			t.Fatal("timed out")
+		}
+		return
+	}
+
+	receive := func(rChan chan error) error {
+		t.Helper()
+
+		select {
+		case res := <-rChan:
+			return res
+		case <-ctx.Done():
+			t.Fatal("timed out")
+		}
+		return nil
+	}
+
+	first, firstRes := send("first")
+	require.EqualError(t, receive(firstRes), "experienced back pressure beyond: 500ms")
+
+	// Let the output finish handling the drop, so that anything it leaves
+	// waiting for the first response is waiting before the second message.
+	time.Sleep(time.Millisecond * 50)
+
+	// The second message fails, and only then does the first one succeed. The
+	// late success must not be taken as the result of the second message.
+	second, secondRes := send("second")
+	require.NoError(t, second.Ack(ctx, errors.New("second failed")))
+	require.NoError(t, first.Ack(ctx, nil))
+	require.EqualError(t, receive(secondRes), "second failed")
 }
 
 func TestDropOnErrorMatches(t *testing.T) {
