@@ -446,7 +446,6 @@ func (r *sequenceInput) getTarget() (input.Streamed, bool) {
 
 func (r *sequenceInput) createNextTarget() (input.Streamed, bool, error) {
 	var target input.Streamed
-	var err error
 
 	r.targetMut.Lock()
 	defer r.targetMut.Unlock()
@@ -468,7 +467,7 @@ func (r *sequenceInput) createNextTarget() (input.Streamed, bool, error) {
 	}
 	final := len(r.remaining) == 0
 
-	return target, final, err
+	return target, final, nil
 }
 
 func (r *sequenceInput) resetTargets() {

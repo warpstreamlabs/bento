@@ -2,12 +2,10 @@ package pure_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,8 +14,8 @@ import (
 
 	"github.com/warpstreamlabs/bento/internal/component/input"
 	"github.com/warpstreamlabs/bento/internal/component/testutil"
+	"github.com/warpstreamlabs/bento/internal/manager"
 	"github.com/warpstreamlabs/bento/internal/manager/mock"
-	"github.com/warpstreamlabs/bento/public/service"
 )
 
 func writeFiles(t *testing.T, dir string, nameToContent map[string]string) {
@@ -493,67 +491,48 @@ sequence:
 	assert.NoError(t, rdr.WaitForClose(ctx))
 }
 
-type singleMessageInput struct {
-	content string
-	read    bool
-}
-
-func (s *singleMessageInput) Connect(context.Context) error {
-	return nil
-}
-
-func (s *singleMessageInput) Read(context.Context) (*service.Message, service.AckFunc, error) {
-	if s.read {
-		return nil, nil, service.ErrEndOfInput
-	}
-	s.read = true
-	return service.NewMessage([]byte(s.content)), func(context.Context, error) error { return nil }, nil
-}
-
-func (s *singleMessageInput) Close(context.Context) error {
-	return nil
-}
-
 func TestSequenceRetriesFailedChildInit(t *testing.T) {
 	t.Parallel()
 
-	ctx, done := context.WithTimeout(context.Background(), 10*time.Second)
-	defer done()
+	mgr, err := manager.New(manager.NewResourceConfig())
+	require.NoError(t, err)
 
-	// The second input of the sequence fails to initialize on the first attempt.
-	var attempts atomic.Int32
-	env := service.NewEnvironment()
-	require.NoError(t, env.RegisterInput("fails_once", service.NewConfigSpec(),
-		func(*service.ParsedConfig, *service.Resources) (service.Input, error) {
-			if attempts.Add(1) == 1 {
-				return nil, errors.New("not ready yet")
-			}
-			return &singleMessageInput{content: "second"}, nil
-		}))
-
-	builder := env.NewStreamBuilder()
-	require.NoError(t, builder.SetLoggerYAML("level: OFF"))
-	require.NoError(t, builder.AddInputYAML(`
+	conf, err := testutil.InputFromYAML(`
 sequence:
   inputs:
     - generate:
         count: 1
         interval: ""
         mapping: 'root = "first"'
-    - fails_once: {}
-`))
-
-	var act []string
-	require.NoError(t, builder.AddConsumerFunc(func(_ context.Context, m *service.Message) error {
-		b, err := m.AsBytes()
-		act = append(act, string(b))
-		return err
-	}))
-
-	strm, err := builder.Build()
+    - resource: fails_once
+`)
 	require.NoError(t, err)
 
-	require.NoError(t, strm.Run(ctx))
-	assert.Equal(t, []string{"first", "second"}, act)
-	assert.Equal(t, int32(2), attempts.Load())
+	rdr, err := mgr.NewInput(conf)
+	require.NoError(t, err)
+
+	tran := <-rdr.TransactionChan()
+	assert.Equal(t, "first", string(tran.Payload.Get(0).AsBytes()))
+	require.NoError(t, tran.Ack(t.Context(), nil))
+
+	// There is no active child once fails_once, which doesn't exist yet, has
+	// failed to initialize.
+	require.Eventually(t, func() bool {
+		return len(rdr.ConnectionStatus()) == 0
+	}, 5*time.Second, time.Millisecond)
+
+	conf, err = testutil.InputFromYAML(`
+generate:
+  count: 1
+  interval: ""
+  mapping: 'root = "second"'
+`)
+	require.NoError(t, err)
+	require.NoError(t, mgr.StoreInput(t.Context(), "fails_once", conf))
+
+	tran = <-rdr.TransactionChan()
+	assert.Equal(t, "second", string(tran.Payload.Get(0).AsBytes()))
+	require.NoError(t, tran.Ack(t.Context(), nil))
+
+	require.NoError(t, rdr.WaitForClose(t.Context()))
 }
