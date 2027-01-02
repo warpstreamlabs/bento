@@ -137,7 +137,7 @@ func runFlags(opts *common.CLIOpts) []cli.Flag {
 		&cli.StringSliceFlag{
 			Name:    "plugin",
 			Aliases: []string{"p"},
-			Usage:   "EXPERIMENTAL: path to a Bento plugin's directory.",
+			Usage:   "EXPERIMENTAL: path to a Bento plugin's directory or single file plugin (.bpz).",
 		},
 		&cli.StringFlag{
 			Name:    "remote-config",
