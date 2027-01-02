@@ -48,6 +48,7 @@ const (
 	hsiFieldAllowedVerbs            = "allowed_verbs"
 	hsiFieldTimeout                 = "timeout"
 	hsiFieldRateLimit               = "rate_limit"
+	hsiFieldMaxBodySize             = "max_body_size"
 	hsiFieldCertFile                = "cert_file"
 	hsiFieldKeyFile                 = "key_file"
 	hsiFieldCORS                    = "cors"
@@ -71,6 +72,7 @@ type hsiConfig struct {
 	AllowedVerbs       map[string]struct{}
 	Timeout            time.Duration
 	RateLimit          string
+	MaxBodySize        int64
 	CertFile           string
 	KeyFile            string
 	CORS               httpserver.CORSConfig
@@ -119,6 +121,17 @@ func hsiConfigFromParsed(pConf *service.ParsedConfig) (conf hsiConfig, err error
 	}
 	if conf.RateLimit, err = pConf.FieldString(hsiFieldRateLimit); err != nil {
 		return
+	}
+	{
+		var maxBodySize int
+		if maxBodySize, err = pConf.FieldInt(hsiFieldMaxBodySize); err != nil {
+			return
+		}
+		if maxBodySize < 0 {
+			err = fmt.Errorf("%v must be 0 or more, got %v", hsiFieldMaxBodySize, maxBodySize)
+			return
+		}
+		conf.MaxBodySize = int64(maxBodySize)
 	}
 	if conf.CertFile, err = pConf.FieldString(hsiFieldCertFile); err != nil {
 		return
@@ -187,6 +200,12 @@ If the `+"`address`"+` config field is left blank the [service-wide HTTP server]
 The field `+"`rate_limit`"+` allows you to specify an optional `+"[`rate_limit` resource](/docs/components/rate_limits/about)"+`, which will be applied to each HTTP request made and each websocket payload received.
 
 When the rate limit is breached HTTP requests will have a 429 response returned with a Retry-After header. Websocket payloads will be dropped and an optional response payload will be sent as per `+"`ws_rate_limit_message`"+`.
+
+### Request Size Limits
+
+By default request bodies and websocket payloads of any size are read into memory before they reach the pipeline, which means a size check within a processor is only able to reject a large payload after it has already been consumed. When this input is exposed to untrusted clients it is recommended to set the field `+"`max_body_size`"+`, which stops reading once the limit is exceeded.
+
+HTTP requests with a body larger than the limit are rejected with a 413 response. The limit applies to the body as it is sent over the wire, and therefore to the sum of all parts (including boundaries and part headers) of a multipart request. Websocket connections are closed with the status code 1009 (message too big) when a payload larger than the limit is received.
 
 ### Responses
 
@@ -264,6 +283,12 @@ You can access these metadata fields using [function interpolation](/docs/config
 			service.NewStringField(hsiFieldRateLimit).
 				Description("An optional [rate limit](/docs/components/rate_limits/about) to throttle requests by.").
 				Default(""),
+			service.NewIntField(hsiFieldMaxBodySize).
+				Description("The maximum size in bytes of an HTTP request body, or of a single websocket payload. HTTP requests that exceed this size are rejected with a 413 response without the remainder of the body being read, and websocket connections that exceed it are closed. Set to `0` for no limit.").
+				Example(1048576).
+				Version("1.24.0").
+				Default(0).
+				LintRule(`root = if this < 0 { [ "max_body_size must be 0 or more" ] }`),
 			service.NewStringField(hsiFieldCertFile).
 				Description("Enable TLS by specifying a certificate and key file. Only valid with a custom `address`.").
 				Advanced().
@@ -575,6 +600,18 @@ func (h *httpServerInput) postHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.conf.MaxBodySize > 0 {
+		// Reject requests that declare an oversized body up front, without
+		// reading any of it and before they consume from the rate limit.
+		if r.ContentLength > h.conf.MaxBodySize {
+			h.rejectTooLarge(w, r)
+			return
+		}
+		// The declared length is absent for chunked bodies, so the limit is
+		// also enforced as the body is read.
+		r.Body = http.MaxBytesReader(w, r.Body, h.conf.MaxBodySize)
+	}
+
 	if h.conf.RateLimit != "" {
 		var tUntil time.Duration
 		var err error
@@ -598,6 +635,10 @@ func (h *httpServerInput) postHandler(w http.ResponseWriter, r *http.Request) {
 
 	msg, err := h.extractMessageFromRequest(r)
 	if err != nil {
+		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+			h.rejectTooLarge(w, r)
+			return
+		}
 		http.Error(w, "Bad request", http.StatusBadRequest)
 		h.log.Warn("Request read failed: %v\n", err)
 		return
@@ -748,6 +789,13 @@ func (h *httpServerInput) postHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (h *httpServerInput) rejectTooLarge(w http.ResponseWriter, r *http.Request) {
+	// The rest of the body is left unread, so the connection cannot be reused.
+	w.Header().Set("Connection", "close")
+	http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+	h.log.Warn("Request to '%v' rejected: body exceeds the %v of %v bytes\n", r.URL.Path, hsiFieldMaxBodySize, h.conf.MaxBodySize)
+}
+
 func (h *httpServerInput) wsHandler(w http.ResponseWriter, r *http.Request) {
 	if h.shutSig.IsSoftStopSignalled() {
 		http.Error(w, "Server closing", http.StatusServiceUnavailable)
@@ -772,6 +820,10 @@ func (h *httpServerInput) wsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer ws.Close()
+
+	if h.conf.MaxBodySize > 0 {
+		ws.SetReadLimit(h.conf.MaxBodySize)
+	}
 
 	resChan := make(chan error, 1)
 	throt := throttle.New(throttle.OptCloseChan(h.shutSig.SoftStopChan()))

@@ -37,6 +37,7 @@ input:
       - POST
     timeout: 5s
     rate_limit: ""
+    max_body_size: 0
 ```
 
 </TabItem>
@@ -56,6 +57,7 @@ input:
       - POST
     timeout: 5s
     rate_limit: ""
+    max_body_size: 0
     cert_file: ""
     key_file: ""
     cors:
@@ -87,6 +89,12 @@ If the `address` config field is left blank the [service-wide HTTP server](/docs
 The field `rate_limit` allows you to specify an optional [`rate_limit` resource](/docs/components/rate_limits/about), which will be applied to each HTTP request made and each websocket payload received.
 
 When the rate limit is breached HTTP requests will have a 429 response returned with a Retry-After header. Websocket payloads will be dropped and an optional response payload will be sent as per `ws_rate_limit_message`.
+
+### Request Size Limits
+
+By default request bodies and websocket payloads of any size are read into memory before they reach the pipeline, which means a size check within a processor is only able to reject a large payload after it has already been consumed. When this input is exposed to untrusted clients it is recommended to set the field `max_body_size`, which stops reading once the limit is exceeded.
+
+HTTP requests with a body larger than the limit are rejected with a 413 response. The limit applies to the body as it is sent over the wire, and therefore to the sum of all parts (including boundaries and part headers) of a multipart request. Websocket connections are closed with the status code 1009 (message too big) when a payload larger than the limit is received.
 
 ### Responses
 
@@ -280,6 +288,21 @@ An optional [rate limit](/docs/components/rate_limits/about) to throttle request
 
 Type: `string`  
 Default: `""`  
+
+### `max_body_size`
+
+The maximum size in bytes of an HTTP request body, or of a single websocket payload. HTTP requests that exceed this size are rejected with a 413 response without the remainder of the body being read, and websocket connections that exceed it are closed. Set to `0` for no limit.
+
+
+Type: `int`  
+Default: `0`  
+Requires version 1.24.0 or newer  
+
+```yml
+# Examples
+
+max_body_size: 1048576
+```
 
 ### `cert_file`
 
