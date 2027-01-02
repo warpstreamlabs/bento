@@ -50,6 +50,7 @@ jobs:
               ./internal/impl/amqp09
               ./internal/impl/amqp1
               ./internal/impl/beanstalkd
+              ./internal/impl/iggy
               ./internal/impl/mqtt
               ./internal/impl/nsq
               ./internal/impl/s2
