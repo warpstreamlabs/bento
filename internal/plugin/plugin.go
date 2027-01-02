@@ -1,10 +1,13 @@
 package plugin
 
 import (
+	"archive/zip"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
+	"strings"
 
 	"github.com/warpstreamlabs/bento/internal/bundle"
 	"github.com/warpstreamlabs/bento/internal/filepath/ifs"
@@ -46,8 +49,34 @@ func InitPlugins(ctx context.Context, env *bundle.Environment, rt runtime.Runtim
 
 	var lints []string
 	for _, path := range pluginPaths {
-		manifestPath := filepath.Join(path, "plugin.yaml")
-		manifestBytes, err := ifs.ReadFile(ifs.OS(), manifestPath)
+		stat, err := ifs.OS().Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("plugin %v: failed to stat path: %w", path, err)
+		}
+
+		var source runtime.Source
+		var manifestBytes []byte
+
+		switch {
+		case stat.IsDir():
+			source = runtime.DirSource(path)
+			manifestBytes, err = ifs.ReadFile(ifs.OS(), filepath.Join(path, "plugin.yaml"))
+		case strings.EqualFold(filepath.Ext(path), ".bpz"):
+			archive, zipErr := zip.OpenReader(path)
+			if zipErr != nil {
+				return nil, fmt.Errorf("plugin %v: failed to open bpz: %w", path, zipErr)
+			}
+			// NOTE(gregfurman): this will only close opened ZIP archives at the end of InitPlugins.
+			// While kinda unideal, this allows us to map an archive to the currently supported [runtime.Source]
+			// implementations without needing much extra code.
+			defer archive.Close()
+
+			source = runtime.FSSource{FS: archive}
+			manifestBytes, err = fs.ReadFile(archive, "plugin.yaml")
+		default:
+			return nil, fmt.Errorf("plugin %v: must be a directory or .bpz file", path)
+		}
+
 		if err != nil {
 			return nil, fmt.Errorf("plugin %v: failed to read manifest: %w", path, err)
 		}
@@ -61,7 +90,7 @@ func InitPlugins(ctx context.Context, env *bundle.Environment, rt runtime.Runtim
 			lints = append(lints, fmt.Sprintf("plugin %v: %v", path, l))
 		}
 
-		plugin, err := rt.Register(manifest, runtime.DirSource(path))
+		plugin, err := rt.Register(manifest, source)
 		if err != nil {
 			return nil, fmt.Errorf("plugin %v failed to register: %w", manifest.Name, err)
 		}

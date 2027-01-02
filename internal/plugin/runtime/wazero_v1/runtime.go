@@ -72,7 +72,7 @@ func (rt *WazeroRuntime) Register(manifest *runtime.Manifest, source runtime.Sou
 	case runtime.DirSource:
 		wasm, err = ifs.ReadFile(ifs.OS(), filepath.Join(string(s), path))
 	case runtime.FSSource:
-		wasm, err = fs.ReadFile(s.FS, path)
+		wasm, err = fs.ReadFile(s.FS, filepath.ToSlash(filepath.Clean(path)))
 	case runtime.ByteSource:
 		wasm = s
 	default:
