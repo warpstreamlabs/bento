@@ -14,6 +14,7 @@ import (
 
 	"github.com/warpstreamlabs/bento/internal/component/input"
 	"github.com/warpstreamlabs/bento/internal/component/testutil"
+	"github.com/warpstreamlabs/bento/internal/manager"
 	"github.com/warpstreamlabs/bento/internal/manager/mock"
 )
 
@@ -488,4 +489,50 @@ sequence:
 
 	rdr.TriggerCloseNow()
 	assert.NoError(t, rdr.WaitForClose(ctx))
+}
+
+func TestSequenceRetriesFailedChildInit(t *testing.T) {
+	t.Parallel()
+
+	mgr, err := manager.New(manager.NewResourceConfig())
+	require.NoError(t, err)
+
+	conf, err := testutil.InputFromYAML(`
+sequence:
+  inputs:
+    - generate:
+        count: 1
+        interval: ""
+        mapping: 'root = "first"'
+    - resource: fails_once
+`)
+	require.NoError(t, err)
+
+	rdr, err := mgr.NewInput(conf)
+	require.NoError(t, err)
+
+	tran := <-rdr.TransactionChan()
+	assert.Equal(t, "first", string(tran.Payload.Get(0).AsBytes()))
+	require.NoError(t, tran.Ack(t.Context(), nil))
+
+	// There is no active child once fails_once, which doesn't exist yet, has
+	// failed to initialize.
+	require.Eventually(t, func() bool {
+		return len(rdr.ConnectionStatus()) == 0
+	}, 5*time.Second, time.Millisecond)
+
+	conf, err = testutil.InputFromYAML(`
+generate:
+  count: 1
+  interval: ""
+  mapping: 'root = "second"'
+`)
+	require.NoError(t, err)
+	require.NoError(t, mgr.StoreInput(t.Context(), "fails_once", conf))
+
+	tran = <-rdr.TransactionChan()
+	assert.Equal(t, "second", string(tran.Payload.Get(0).AsBytes()))
+	require.NoError(t, tran.Ack(t.Context(), nil))
+
+	require.NoError(t, rdr.WaitForClose(t.Context()))
 }
