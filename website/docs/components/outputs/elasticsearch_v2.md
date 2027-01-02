@@ -37,9 +37,8 @@ output:
   elasticsearch_v2:
     urls: [] # No default (required)
     index: "" # No default (required)
+    action: index
     id: ${!count("elastic_ids")}-${!timestamp_unix()}
-    discover_nodes_on_start: false
-    discover_nodes_interval: 0s
     max_in_flight: 64
     api_key: "" # No default (optional)
     batching:
@@ -65,6 +64,9 @@ output:
     urls: [] # No default (required)
     index: "" # No default (required)
     action: index
+    update_body_mapping: |- # No default (optional)
+      root.doc = {"status": this.status}
+      root.upsert = this
     pipeline: ""
     id: ${!count("elastic_ids")}-${!timestamp_unix()}
     routing: ""
@@ -137,12 +139,36 @@ Type: `string`
 
 ### `action`
 
-The action to take on the document. This field must resolve to one of the following action types: `create`, `index`, `update`, `upsert` or `delete`.
+The action to take on the document. This field must resolve to one of the following action types: `create`, `index`, `update`, `upsert`, `delete` or `update_body_mapping`.
 This field supports [interpolation functions](/docs/configuration/interpolation#bloblang-queries).
 
 
 Type: `string`  
 Default: `"index"`  
+
+### `update_body_mapping`
+
+A Bloblang mapping whose result is sent as the [Request Body](https://www.elastic.co/docs/api/elasticsearch/operation/operation-update#request-body) of an update, used when `action` resolves to `update_body_mapping`.
+The result must be an object containing `doc` or `script`, and can set any other update body field such as `upsert`, `doc_as_upsert` or `scripted_upsert`. If the mapping deletes the message, the message is dropped without being written.
+
+
+Type: `string`  
+
+```yml
+# Examples
+
+update_body_mapping: |-
+  root.doc = {"status": this.status}
+  root.upsert = this
+
+update_body_mapping: |-
+  root.script = {
+    "source": "ctx._source.count = (ctx._source.count ?: 0) + 1",
+    "lang": "painless"
+  }
+  root.scripted_upsert = true
+  root.upsert = {}
+```
 
 ### `pipeline`
 
@@ -520,7 +546,7 @@ Default: `[502,503,504]`
 
 ### `retry_on_conflict`
 
-The number of times Elasticsearch retries an `update` or `upsert` action internally when it hits a version conflict, e.g. from concurrent writes to the same document. Not sent when unset.
+The number of times Elasticsearch retries an `update`, `upsert` or `update_body_mapping` action internally when it hits a version conflict, e.g. from concurrent writes to the same document. Not sent when unset.
 
 
 Type: `int`  

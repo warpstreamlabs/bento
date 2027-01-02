@@ -16,6 +16,7 @@ import (
 	"github.com/elastic/go-elasticsearch/v9/esutil"
 
 	"github.com/warpstreamlabs/bento/internal/retries"
+	"github.com/warpstreamlabs/bento/public/bloblang"
 	"github.com/warpstreamlabs/bento/public/service"
 )
 
@@ -25,6 +26,7 @@ const (
 	esoV2FieldDiscoverNodesInterval = "discover_nodes_interval"
 	esoV2FieldID                    = "id"
 	esoV2FieldAction                = "action"
+	esoV2FieldUpdateBodyMapping     = "update_body_mapping"
 	esoV2FieldIndex                 = "index"
 	esoV2FieldPipeline              = "pipeline"
 	esoV2FieldRouting               = "routing"
@@ -79,7 +81,21 @@ Both the `+"`id` and `index`"+` fields can be dynamically set using function int
 				Description("The index to place messages."),
 			service.NewInterpolatedStringField(esoV2FieldAction).
 				Default("index").
-				Description("The action to take on the document. This field must resolve to one of the following action types: `create`, `index`, `update`, `upsert` or `delete`.").
+				Description("The action to take on the document. This field must resolve to one of the following action types: `create`, `index`, `update`, `upsert`, `delete` or `update_body_mapping`."),
+			service.NewBloblangField(esoV2FieldUpdateBodyMapping).
+				Description(`A Bloblang mapping whose result is sent as the [Request Body](https://www.elastic.co/docs/api/elasticsearch/operation/operation-update#request-body) of an update, used when `+"`action`"+` resolves to `+"`update_body_mapping`"+`.
+The result must be an object containing `+"`doc`"+` or `+"`script`"+`, and can set any other update body field such as `+"`upsert`"+`, `+"`doc_as_upsert`"+` or `+"`scripted_upsert`"+`. If the mapping deletes the message, the message is dropped without being written.`).
+				Examples(
+					`root.doc = {"status": this.status}
+root.upsert = this`,
+					`root.script = {
+  "source": "ctx._source.count = (ctx._source.count ?: 0) + 1",
+  "lang": "painless"
+}
+root.scripted_upsert = true
+root.upsert = {}`,
+				).
+				Optional().
 				Advanced(),
 			service.NewStringField(esoV2FieldPipeline).
 				Default("").
@@ -94,10 +110,12 @@ Both the `+"`id` and `index`"+` fields can be dynamically set using function int
 				Default(""),
 			service.NewBoolField(esoV2FieldDiscoverNodesOnStart).
 				Default(false).
-				Description("Discover nodes when initializing the client."),
+				Description("Discover nodes when initializing the client.").
+				Advanced(),
 			service.NewDurationField(esoV2FieldDiscoverNodesInterval).
 				Default("0s").
-				Description("Discover nodes periodically."),
+				Description("Discover nodes periodically.").
+				Advanced(),
 			service.NewDurationField(esoV2FieldTimeout).
 				Description("The maximum time to wait before abandoning a request (and trying again).").
 				Advanced().
@@ -129,7 +147,7 @@ Both the `+"`id` and `index`"+` fields can be dynamically set using function int
 				Default([]int{502, 503, 504}).
 				Description("HTTP Status codes that should be retried."),
 			service.NewIntField(esoV2FieldRetryOnConflict).
-				Description("The number of times Elasticsearch retries an `update` or `upsert` action internally when it hits a version conflict, e.g. from concurrent writes to the same document. Not sent when unset.").
+				Description("The number of times Elasticsearch retries an `update`, `upsert` or `update_body_mapping` action internally when it hits a version conflict, e.g. from concurrent writes to the same document. Not sent when unset.").
 				Advanced().
 				Optional().
 				LintRule(`root = if this < 0 { [ "retry_on_conflict must be 0 or more" ] }`),
@@ -151,11 +169,12 @@ type esoV2Config struct {
 	retryOnConflict *int
 	numWorkers      int
 
-	indexExpr   *service.InterpolatedString
-	actionExpr  *service.InterpolatedString
-	pipeline    string
-	idExpr      *service.InterpolatedString
-	routingExpr *service.InterpolatedString
+	indexExpr      *service.InterpolatedString
+	actionExpr     *service.InterpolatedString
+	updateBodyExpr *bloblang.Executor
+	pipeline       string
+	idExpr         *service.InterpolatedString
+	routingExpr    *service.InterpolatedString
 }
 
 func esoV2ConfigFromParsed(pConf *service.ParsedConfig) (conf esoV2Config, err error) {
@@ -167,6 +186,11 @@ func esoV2ConfigFromParsed(pConf *service.ParsedConfig) (conf esoV2Config, err e
 	}
 	if conf.actionExpr, err = pConf.FieldInterpolatedString(esoV2FieldAction); err != nil {
 		return
+	}
+	if pConf.Contains(esoV2FieldUpdateBodyMapping) {
+		if conf.updateBodyExpr, err = pConf.FieldBloblang(esoV2FieldUpdateBodyMapping); err != nil {
+			return
+		}
 	}
 	if conf.pipeline, err = pConf.FieldString(esoV2FieldPipeline); err != nil {
 		return
@@ -336,6 +360,11 @@ func (eso *EsOutput) WriteBatch(ctx context.Context, batch service.MessageBatch)
 		return err
 	}
 
+	var updateBodyExecutor *service.MessageBatchBloblangExecutor
+	if eso.conf.updateBodyExpr != nil {
+		updateBodyExecutor = batch.BloblangExecutor(eso.conf.updateBodyExpr)
+	}
+
 	for i, msg := range batch {
 		index, action, id, routing, err := batchInterpolator.exec(i)
 		if err != nil {
@@ -346,6 +375,50 @@ func (eso *EsOutput) WriteBatch(ctx context.Context, batch service.MessageBatch)
 		msgBytes, err := msg.AsBytes()
 		if err != nil {
 			batchErrFailed(i, err)
+			continue
+		}
+
+		if updateBodyExecutor != nil && action == "update_body_mapping" {
+			var updateBodyBytes []byte
+
+			resMsg, err := updateBodyExecutor.Query(i)
+			if err != nil {
+				batchErrFailed(i, fmt.Errorf("update_body_mapping failed: %w", err))
+				continue
+			}
+			if resMsg == nil {
+				eso.log.Debugf("update_body_mapping deleted message for document %s/%s, skipping", index, id)
+				continue
+			}
+			structured, err := resMsg.AsStructured()
+			if err != nil {
+				batchErrFailed(i, fmt.Errorf("update_body_mapping must return a JSON object: %w", err))
+				continue
+			}
+			if _, ok := structured.(map[string]any); !ok {
+				batchErrFailed(i, fmt.Errorf("update_body_mapping must return a JSON object, got %T", structured))
+				continue
+			}
+			updateBodyBytes, err = resMsg.AsBytes()
+			if err != nil {
+				batchErrFailed(i, fmt.Errorf("failed to marshal update_body_mapping to json: %w", err))
+				continue
+			}
+
+			err = indexer.Add(ctx, esutil.BulkIndexerItem{
+				Index:           index,
+				Action:          "update",
+				DocumentID:      id,
+				Routing:         routing,
+				RetryOnConflict: eso.conf.retryOnConflict,
+				Body:            bytes.NewReader(updateBodyBytes),
+				OnSuccess:       onSuccessHandler(eso),
+				OnFailure:       onFailureHandler(i, batchErrFailed),
+			})
+			if err != nil {
+				batchErrFailed(i, err)
+			}
+
 			continue
 		}
 
@@ -397,6 +470,10 @@ func (eso *EsOutput) WriteBatch(ctx context.Context, batch service.MessageBatch)
 			})
 			if err != nil {
 				batchErrFailed(i, err)
+			}
+		case "update_body_mapping":
+			if updateBodyExecutor == nil {
+				batchErrFailed(i, errors.New("action update_body_mapping requires field update_body_mapping"))
 			}
 		default:
 			batchErrFailed(i, fmt.Errorf("elasticsearch action '%s' is not allowed", action))

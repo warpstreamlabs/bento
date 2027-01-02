@@ -174,6 +174,18 @@ func TestIntegrationWriterV2(t *testing.T) {
 	t.Run("TestElasticUpsertSameIDSingleWorkerV2", func(te *testing.T) {
 		testElasticUpsertSameIDSingleWorkerV2(urls, client, te)
 	})
+
+	t.Run("TestElasticDocMappingV2", func(te *testing.T) {
+		testElasticDocMappingV2(urls, client, te)
+	})
+
+	t.Run("TestElasticUpsertMappingV2", func(te *testing.T) {
+		testElasticUpsertMappingV2(urls, client, te)
+	})
+
+	t.Run("TestElasticScriptV2", func(te *testing.T) {
+		testElasticScriptV2(urls, client, te)
+	})
 }
 
 func getSourceV2(t *testing.T, client *goEs.Client, index, id string) map[string]any {
@@ -882,4 +894,206 @@ action: upsert
 	require.NoError(t, json.Unmarshal(sourceBytes, &doc))
 	assert.Equal(t, "2", doc.User)
 	assert.Equal(t, "new message", doc.Message)
+}
+
+func testElasticDocMappingV2(urls []string, client *goEs.Client, t *testing.T) {
+	ctx, done := context.WithTimeout(context.Background(), time.Second*30)
+	defer done()
+
+	o := outputFromConfV2(t, `
+index: doc_mapping
+id: ${! this.id }
+urls: %v
+action: update_body_mapping
+update_body_mapping: |
+  root.doc = if this.skip_doc_mapping == true { this } else { {"status": this.status} }
+  root.upsert = this
+`, urls)
+
+	require.NoError(t, o.Connect(ctx))
+	defer func() {
+		require.NoError(t, o.Close(ctx))
+	}()
+
+	require.NoError(t, o.WriteBatch(ctx, service.MessageBatch{
+		service.NewMessage([]byte(`{"id":"doc-1","status":"a","created":1}`)),
+	}))
+	require.NoError(t, o.WriteBatch(ctx, service.MessageBatch{
+		service.NewMessage([]byte(`{"id":"doc-1","status":"b","created":2}`)),
+	}))
+
+	source := getSourceV2(t, client, "doc_mapping", "doc-1")
+	assert.Equal(t, "b", source["status"])
+	assert.EqualValues(t, 1, source["created"])
+
+	require.NoError(t, o.WriteBatch(ctx, service.MessageBatch{
+		service.NewMessage([]byte(`{"id":"doc-1","status":"c","created":3,"skip_doc_mapping":true}`)),
+	}))
+	source = getSourceV2(t, client, "doc_mapping", "doc-1")
+	assert.Equal(t, "c", source["status"])
+	assert.EqualValues(t, 3, source["created"])
+}
+
+func testElasticUpsertMappingV2(urls []string, client *goEs.Client, t *testing.T) {
+	ctx, done := context.WithTimeout(context.Background(), time.Second*30)
+	defer done()
+
+	o := outputFromConfV2(t, `
+index: upsert_mapping
+id: ${! this.id }
+urls: %v
+action: update_body_mapping
+update_body_mapping: |
+  root.doc = this
+  if this.skip_upsert_mapping != true {
+    root.upsert = this.merge({"first_seen": this.seen})
+  }
+`, urls)
+
+	require.NoError(t, o.Connect(ctx))
+	defer func() {
+		require.NoError(t, o.Close(ctx))
+	}()
+
+	require.NoError(t, o.WriteBatch(ctx, service.MessageBatch{
+		service.NewMessage([]byte(`{"id":"doc-1","seen":1}`)),
+	}))
+	require.NoError(t, o.WriteBatch(ctx, service.MessageBatch{
+		service.NewMessage([]byte(`{"id":"doc-1","seen":2}`)),
+	}))
+
+	source := getSourceV2(t, client, "upsert_mapping", "doc-1")
+	assert.EqualValues(t, 1, source["first_seen"])
+	assert.EqualValues(t, 2, source["seen"])
+
+	require.NoError(t, o.WriteBatch(ctx, service.MessageBatch{
+		service.NewMessage([]byte(`{"id":"doc-1","seen":3,"skip_upsert_mapping":true}`)),
+	}))
+	source = getSourceV2(t, client, "upsert_mapping", "doc-1")
+	assert.EqualValues(t, 1, source["first_seen"])
+	assert.EqualValues(t, 3, source["seen"])
+
+	err := o.WriteBatch(ctx, service.MessageBatch{
+		service.NewMessage([]byte(`{"id":"doc-2","seen":1,"skip_upsert_mapping":true}`)),
+	})
+	require.ErrorContains(t, err, "document missing")
+
+	o2 := outputFromConfV2(t, `
+index: upsert_mapping
+id: ${! this.id }
+urls: %v
+action: update_body_mapping
+update_body_mapping: |
+  root.doc = this
+  if this.skip_upsert_mapping == true {
+    root.doc_as_upsert = true
+  } else {
+    root.upsert = this.merge({"first_seen": this.seen})
+  }
+`, urls)
+	require.NoError(t, o2.Connect(ctx))
+	defer func() {
+		require.NoError(t, o2.Close(ctx))
+	}()
+	require.NoError(t, o2.WriteBatch(ctx, service.MessageBatch{
+		service.NewMessage([]byte(`{"id":"doc-3","seen":1}`)),
+	}))
+	require.NoError(t, o2.WriteBatch(ctx, service.MessageBatch{
+		service.NewMessage([]byte(`{"id":"doc-3","seen":2}`)),
+	}))
+	source = getSourceV2(t, client, "upsert_mapping", "doc-3")
+	assert.EqualValues(t, 1, source["first_seen"])
+	assert.EqualValues(t, 2, source["seen"])
+
+	require.NoError(t, o2.WriteBatch(ctx, service.MessageBatch{
+		service.NewMessage([]byte(`{"id":"doc-4","seen":1,"skip_upsert_mapping":true}`)),
+	}))
+	source = getSourceV2(t, client, "upsert_mapping", "doc-4")
+	assert.NotContains(t, source, "first_seen")
+	assert.EqualValues(t, 1, source["seen"])
+}
+
+// A script keeps the highest total even when an older value arrives later
+func testElasticScriptV2(urls []string, client *goEs.Client, t *testing.T) {
+	ctx, done := context.WithTimeout(context.Background(), time.Second*30)
+	defer done()
+
+	o := outputFromConfV2(t, `
+index: script_updates
+id: ${! this.id }
+urls: %v
+action: update_body_mapping
+update_body_mapping: |
+  root.script = {
+    "source": "ctx._source.total = Math.max(ctx._source.total, params.total)",
+    "lang": "painless",
+    "params": {"total": this.total}
+  }
+  root.upsert = this
+`, urls)
+
+	require.NoError(t, o.Connect(ctx))
+	defer func() {
+		require.NoError(t, o.Close(ctx))
+	}()
+
+	for _, total := range []int{10, 30, 20} {
+		require.NoError(t, o.WriteBatch(ctx, service.MessageBatch{
+			service.NewMessage(fmt.Appendf(nil, `{"id":"doc-1","total":%v}`, total)),
+		}))
+	}
+	source := getSourceV2(t, client, "script_updates", "doc-1")
+	assert.EqualValues(t, 30, source["total"])
+
+	o2 := outputFromConfV2(t, `
+index: script_updates
+id: ${! this.id }
+urls: %v
+action: update_body_mapping
+update_body_mapping: |
+  root.script = {
+    "source": "ctx._source.count = (ctx._source.count ?: 0) + 1",
+    "lang": "painless"
+  }
+  root.scripted_upsert = true
+  root.upsert = {}
+`, urls)
+	require.NoError(t, o2.Connect(ctx))
+	defer func() {
+		require.NoError(t, o2.Close(ctx))
+	}()
+
+	for range 3 {
+		require.NoError(t, o2.WriteBatch(ctx, service.MessageBatch{
+			service.NewMessage([]byte(`{"id":"doc-2"}`)),
+		}))
+	}
+	source = getSourceV2(t, client, "script_updates", "doc-2")
+	assert.EqualValues(t, 3, source["count"])
+
+	o3 := outputFromConfV2(t, `
+index: script_updates
+id: ${! this.id }
+urls: %v
+action: update_body_mapping
+update_body_mapping: |
+  root.script = {
+    "source": "ctx._source.total = Math.max(ctx._source.total, params.total)",
+    "lang": "painless",
+    "params": this
+  }
+  root.upsert = this
+`, urls)
+	require.NoError(t, o3.Connect(ctx))
+	defer func() {
+		require.NoError(t, o3.Close(ctx))
+	}()
+
+	for _, total := range []int{10, 30, 20} {
+		require.NoError(t, o3.WriteBatch(ctx, service.MessageBatch{
+			service.NewMessage(fmt.Appendf(nil, `{"id":"doc-3","total":%v}`, total)),
+		}))
+	}
+	source = getSourceV2(t, client, "script_updates", "doc-3")
+	assert.EqualValues(t, 30, source["total"])
 }
