@@ -238,13 +238,14 @@ func (w *systemWindowBuffer) nextSystemWindow() (prevStart, prevEnd, start, end 
 		windowEpoch = w.slide
 	}
 
-	// The start is now, rounded by our window epoch to the UTC clock, and with
-	// our offset (plus one to avoid overlapping with the previous window)
-	// added.
+	// The start is now, minus our offset, rounded by our window epoch to the UTC
+	// clock, and with our offset (plus one to avoid overlapping with the
+	// previous window) added back. The offset must be removed before rounding,
+	// otherwise the result can be more than one window epoch after now.
 	//
 	// If the result is after now then we rounded upwards, so we roll it back by
 	// the window epoch.
-	if start = w.clock().Round(windowEpoch).Add(1 + w.offset); start.After(now) {
+	if start = now.Add(-w.offset).Round(windowEpoch).Add(1 + w.offset); start.After(now) {
 		start = start.Add(-windowEpoch)
 	}
 

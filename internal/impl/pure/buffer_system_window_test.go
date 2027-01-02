@@ -212,6 +212,43 @@ func TestSystemCurrentWindowCalc(t *testing.T) {
 			prevStart: `2006-01-02T14:05:00.000000001Z`,
 			prevEnd:   `2006-01-02T15:05:00Z`,
 		},
+		{
+			now:       `2006-01-02T10:35:00Z`,
+			size:      time.Hour,
+			offset:    time.Minute * 45,
+			start:     `2006-01-02T09:45:00.000000001Z`,
+			end:       `2006-01-02T10:45:00Z`,
+			prevStart: `2006-01-02T08:45:00.000000001Z`,
+			prevEnd:   `2006-01-02T09:45:00Z`,
+		},
+		{
+			now:       `2006-01-02T10:45:00Z`,
+			size:      time.Hour,
+			offset:    time.Minute * 45,
+			start:     `2006-01-02T09:45:00.000000001Z`,
+			end:       `2006-01-02T10:45:00Z`,
+			prevStart: `2006-01-02T08:45:00.000000001Z`,
+			prevEnd:   `2006-01-02T09:45:00Z`,
+		},
+		{
+			now:       `2006-01-02T10:45:00.000000001Z`,
+			size:      time.Hour,
+			offset:    time.Minute * 45,
+			start:     `2006-01-02T10:45:00.000000001Z`,
+			end:       `2006-01-02T11:45:00Z`,
+			prevStart: `2006-01-02T09:45:00.000000001Z`,
+			prevEnd:   `2006-01-02T10:45:00Z`,
+		},
+		{
+			now:       `2006-01-02T15:06:00Z`,
+			size:      time.Hour,
+			slide:     time.Minute * 10,
+			offset:    time.Minute * 8,
+			start:     `2006-01-02T14:08:00.000000001Z`,
+			end:       `2006-01-02T15:08:00Z`,
+			prevStart: `2006-01-02T13:58:00.000000001Z`,
+			prevEnd:   `2006-01-02T14:58:00Z`,
+		},
 	}
 
 	for i, test := range tests {
@@ -336,6 +373,40 @@ func TestSystemWindowCreation(t *testing.T) {
 	msgBytes, err = w.pending[1].m.AsBytes()
 	require.NoError(t, err)
 	assert.Equal(t, `{"id":"10","ts":13}`, string(msgBytes))
+}
+
+func TestSystemWindowOffsetKeepsMessagesOnStart(t *testing.T) {
+	mapping, err := bloblang.Parse(`root = this.ts`)
+	require.NoError(t, err)
+
+	// With a size of 10s and an offset of 8s the window active at 16s spans 8s
+	// to 18s.
+	currentTS := time.Unix(16, 0).UTC()
+	w, err := newSystemWindowBuffer(mapping, func() time.Time {
+		return currentTS
+	}, time.Second*10, 0, time.Second*8, 0, nil)
+	require.NoError(t, err)
+
+	// The reader starts before any messages have arrived.
+	ctx, done := context.WithTimeout(t.Context(), time.Millisecond*50)
+	_, _, err = w.ReadBatch(ctx)
+	done()
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	require.NoError(t, w.WriteBatch(t.Context(), service.MessageBatch{
+		service.NewMessage([]byte(`{"id":"1","ts":16.5}`)),
+	}, noopAck))
+	require.Len(t, w.pending, 1)
+
+	currentTS = time.Unix(18, 0).UTC()
+	resBatch, _, err := w.ReadBatch(t.Context())
+	require.NoError(t, err)
+	require.Len(t, resBatch, 1)
+
+	msgBytes, err := resBatch[0].AsBytes()
+	require.NoError(t, err)
+	assert.Equal(t, `{"id":"1","ts":16.5}`, string(msgBytes))
+	assert.Equal(t, "1970-01-01T00:00:18Z", w.latestFlushedWindowEnd.Format(time.RFC3339Nano))
 }
 
 func TestSystemWindowCreationSliding(t *testing.T) {
