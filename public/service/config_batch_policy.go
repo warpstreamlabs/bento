@@ -148,9 +148,12 @@ func (p *ParsedConfig) FieldBatchPolicy(path ...string) (conf BatchPolicy, err e
 	if conf.Count, err = p.FieldInt(append(path, "count")...); err != nil {
 		return
 	}
-	if conf.ByteSize, err = p.FieldInt(append(path, "byte_size")...); err != nil {
+	var byteSize uint64
+	if byteSize, err = p.FieldByteSize(append(path, "byte_size")...); err != nil {
 		return
 	}
+	conf.ByteSize = int(byteSize)
+
 	if conf.Check, err = p.FieldString(append(path, "check")...); err != nil {
 		return
 	}

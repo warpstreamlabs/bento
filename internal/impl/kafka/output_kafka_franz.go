@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dustin/go-humanize"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl"
 
@@ -48,7 +47,7 @@ This output often out-performs the traditional ` + "`kafka`" + ` output as well 
 			Description("Override the default murmur2 hashing partitioner.").
 			Advanced().Optional()).
 		Field(service.NewObjectField("uniform_bytes_options",
-			service.NewStringField("bytes").
+			service.NewByteSizeField("bytes").
 				Description("The number of bytes the partitioner will return the same partition for.").
 				Default("1MB"),
 			service.NewBoolField("adaptive").
@@ -85,13 +84,13 @@ This output often out-performs the traditional ` + "`kafka`" + ` output as well 
 			Default("10s").
 			Advanced()).
 		Field(service.NewBatchPolicyField("batching")).
-		Field(service.NewStringField("max_message_bytes").
+		Field(service.NewByteSizeField("max_message_bytes").
 			Description("The maximum space in bytes than an individual message may take, messages larger than this value will be rejected. This field corresponds to Kafka's `max.message.bytes`.").
 			Advanced().
 			Default("1MB").
 			Example("100MB").
 			Example("50mib")).
-		Field(service.NewStringField("max_buffered_bytes").
+		Field(service.NewByteSizeField("max_buffered_bytes").
 			Description("max_buffered_bytes sets the max amount of bytes that the client will buffer while producing, blocking produces until records are finished if this limit is reached. This overrides the unlimited default.").
 			Advanced().
 			Version("1.21.0").
@@ -102,7 +101,7 @@ This output often out-performs the traditional ` + "`kafka`" + ` output as well 
 			Description("Sets the max amount of records the client will buffer, blocking produces until records are finished if this limit is reached. This overrides the `franz-kafka` default of 10,000.").
 			Default(10_000).
 			Advanced()).
-		Field(service.NewStringField("broker_write_max_bytes").
+		Field(service.NewByteSizeField("broker_write_max_bytes").
 			Description("broker_write_max_bytes upper bounds the number of bytes written to a broker connection in a single write, overriding the default 100MiB. This number corresponds to the a broker's socket.request.max.bytes.").
 			Advanced().
 			Version("1.21.0").
@@ -228,29 +227,23 @@ func newFranzKafkaWriterFromConfig(conf *service.ParsedConfig, log *service.Logg
 		return nil, err
 	}
 
-	maxBytesStr, err := conf.FieldString("max_message_bytes")
+	maxBytes, err := conf.FieldByteSize("max_message_bytes")
 	if err != nil {
 		return nil, err
 	}
-	maxBytes, err := humanize.ParseBytes(maxBytesStr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse max_message_bytes: %w", err)
-	}
+
 	if maxBytes > uint64(math.MaxInt32) {
 		return nil, fmt.Errorf("invalid max_message_bytes, must not exceed %v", math.MaxInt32)
 	}
 	f.produceMaxBytes = int32(maxBytes)
 
-	maxBufferedBytesStr, err := conf.FieldString("max_buffered_bytes")
+	maxBufferedBytes, err := conf.FieldByteSize("max_buffered_bytes")
 	if err != nil {
 		return nil, err
 	}
-	maxBufferedBytes, err := humanize.ParseBytes(maxBufferedBytesStr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse max_buffered_bytes: %w", err)
-	}
+
 	if maxBufferedBytes > uint64(math.MaxInt) {
-		return nil, fmt.Errorf("invalid max_buffered_bytes, must not exceed %v", math.MaxInt64)
+		return nil, fmt.Errorf("invalid max_buffered_bytes, must not exceed %v", math.MaxInt)
 	}
 	f.maxBufferedBytes = int(maxBufferedBytes)
 
@@ -260,14 +253,11 @@ func newFranzKafkaWriterFromConfig(conf *service.ParsedConfig, log *service.Logg
 	}
 	f.maxBufferedRecords = maxBufferedRecords
 
-	brokerWriteMaxBytesStr, err := conf.FieldString("broker_write_max_bytes")
+	brokerWriteMaxBytes, err := conf.FieldByteSize("broker_write_max_bytes")
 	if err != nil {
 		return nil, err
 	}
-	brokerWriteMaxBytes, err := humanize.ParseBytes(brokerWriteMaxBytesStr)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse broker_write_max_bytes: %w", err)
-	}
+
 	if brokerWriteMaxBytes > uint64(math.MaxInt32) {
 		return nil, fmt.Errorf("invalid broker_write_max_bytes, must not exceed %v", math.MaxInt32)
 	}
@@ -315,12 +305,7 @@ func newFranzKafkaWriterFromConfig(conf *service.ParsedConfig, log *service.Logg
 		case "manual":
 			f.partitioner = kgo.ManualPartitioner()
 		case "uniform_bytes":
-			bytesArg, err := conf.FieldString("uniform_bytes_options", "bytes")
-			if err != nil {
-				return nil, err
-			}
-
-			ubBytes, err := humanize.ParseBytes(bytesArg)
+			ubBytes, err := conf.FieldByteSize("uniform_bytes_options", "bytes")
 			if err != nil {
 				return nil, err
 			}

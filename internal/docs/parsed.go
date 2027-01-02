@@ -176,6 +176,22 @@ func (p *ParsedConfig) FieldDuration(path ...string) (time.Duration, error) {
 	return d, nil
 }
 
+// FieldByteSize accesses a string representation of bytes field from the parsed config by
+// name, returning the number of bytes it represents. It returns an error if the field
+// is missing, malformed, or uses invalid units.
+func (p *ParsedConfig) FieldByteSize(path ...string) (uint64, error) {
+	v, exists := p.Field(path...)
+	if !exists {
+		return 0, fmt.Errorf("field '%v' was not found in the config", p.FullDotPath(path...))
+	}
+
+	d, err := value.IGetByteSize(v)
+	if err != nil {
+		return 0, fmt.Errorf("failed to parse '%v' as a human-readable byte format: %w", p.FullDotPath(path...), err)
+	}
+	return d, nil
+}
+
 // FieldStringList accesses a field that is a list of strings from the parsed
 // config by its name and returns the value. Returns an error if the field is
 // not found, or is not a list of strings.

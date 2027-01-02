@@ -2,6 +2,7 @@ package value
 
 import (
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,6 +24,55 @@ func TestIToBytes(t *testing.T) {
 
 	vb = IToBytes(float64(1.23 * 4.567 * 1_000_000_000))
 	assert.Equal(t, "5.61741e+09", string(vb))
+}
+
+func TestIGetByteSize(t *testing.T) {
+	n, err := IGetByteSize("1024")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1024), n)
+
+	n, err = IGetByteSize("1 KB")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1000), n)
+
+	n, err = IGetByteSize("1 KiB")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1024), n)
+
+	n, err = IGetByteSize("64MiB")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(64*1024*1024), n)
+
+	n, err = IGetByteSize("1.5 GB")
+	require.NoError(t, err)
+	assert.Equal(t, uint64(1_500_000_000), n)
+
+	n, err = IGetByteSize(uint8(255))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(255), n)
+
+	n, err = IGetByteSize(uint64(math.MaxUint64))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(math.MaxUint64), n)
+
+	_, err = IGetByteSize("")
+	assert.Error(t, err)
+
+	_, err = IGetByteSize("-1")
+	assert.Error(t, err)
+
+	_, err = IGetByteSize("lots")
+	assert.Error(t, err)
+
+	n, err = IGetByteSize(int64(42))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(42), n)
+
+	_, err = IGetByteSize(-1)
+	assert.Error(t, err)
+
+	_, err = IGetByteSize(true)
+	assert.Error(t, err)
 }
 
 func TestIToInt(t *testing.T) {

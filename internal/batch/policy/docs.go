@@ -12,7 +12,7 @@ Allows you to configure a [batching policy](/docs/configuration/batching).`,
 		Examples: []any{
 			map[string]any{
 				"count":     0,
-				"byte_size": 5000,
+				"byte_size": "5Mi",
 				"period":    "1s",
 			},
 			map[string]any{
@@ -35,15 +35,16 @@ Allows you to configure a [batching policy](/docs/configuration/batching).`,
 				"count",
 				"A number of messages at which the batch should be flushed. If `0` disables count based batching.",
 			).HasDefault(0),
-			docs.FieldInt(
+			docs.FieldString(
 				"byte_size",
 				"An amount of bytes at which the batch should be flushed. If `0` disables size based batching.",
-			).HasDefault(0),
+				"4Ki", "5MiB", "1GB",
+			).HasDefault(0).LinterFunc(docs.LintByteSizeField),
 			docs.FieldString(
 				"period",
 				"A period in which an incomplete batch should be flushed regardless of its size.",
 				"1s", "1m", "500ms",
-			).HasDefault(""),
+			).HasDefault("").LinterFunc(docs.LintDurationField),
 			docs.FieldFloat("jitter",
 				"A non-negative factor that adds random delay to batch flush intervals, where delay is determined uniformly at random between `0` and `jitter * period`. For example, with `period: 100ms` and `jitter: 0.1`, each flush will be delayed by a random duration between `0-10ms`.",
 				0.01, 0.1, 1,
