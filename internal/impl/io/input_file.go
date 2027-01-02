@@ -139,7 +139,7 @@ func (f *fileConsumer) getReader(ctx context.Context) (scannerInfo, error) {
 	}
 
 	if len(f.paths) == 0 {
-		return scannerInfo{}, component.ErrTypeClosed
+		return scannerInfo{}, service.ErrEndOfInput
 	}
 
 	nextPath := f.paths[0]
