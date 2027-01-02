@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -1070,6 +1071,9 @@ func mergeMethod(target Function, args *ParsedParams) (Function, error) {
 
 		mergeFrom := value.IClone(mergeFromSource)
 		if root, isArray := mergeInto.([]any); isArray {
+			// Clip so that append copies rather than writing into the backing
+			// array of the target, which other values may share.
+			root = slices.Clip(root)
 			if rhs, isAlsoArray := mergeFrom.([]any); isAlsoArray {
 				return append(root, rhs...), nil
 			}
@@ -1120,6 +1124,9 @@ func assignMethod(target Function, args *ParsedParams) (Function, error) {
 
 		assignFrom := value.IClone(assignFromSource)
 		if root, isArray := assignInto.([]any); isArray {
+			// Clip so that append copies rather than writing into the backing
+			// array of the target, which other values may share.
+			root = slices.Clip(root)
 			if rhs, isAlsoArray := assignFrom.([]any); isAlsoArray {
 				return append(root, rhs...), nil
 			}
