@@ -298,14 +298,10 @@ func (e *Output) WriteBatch(ctx context.Context, msg service.MessageBatch) error
 	}
 
 	start := time.Now()
-	b, _ := opensearchutil.NewBulkIndexer(opensearchutil.BulkIndexerConfig{
-		Client:  e.client,
-		Context: ctx,
-	})
-
 	var bErrMut sync.Mutex
 	var bErr *service.BatchError
 
+	items := make([]opensearchutil.BulkIndexerItem, len(requests))
 	for i, v := range requests {
 		bulkReq, err := e.buildBulkableRequest(v, func(err error) {
 			bErrMut.Lock()
@@ -319,7 +315,15 @@ func (e *Output) WriteBatch(ctx context.Context, msg service.MessageBatch) error
 		if err != nil {
 			return err
 		}
-		if err = b.Add(ctx, *bulkReq); err != nil {
+		items[i] = *bulkReq
+	}
+
+	b, _ := opensearchutil.NewBulkIndexer(opensearchutil.BulkIndexerConfig{
+		Client:  e.client,
+		Context: ctx,
+	})
+	for _, item := range items {
+		if err := b.Add(ctx, item); err != nil {
 			return err
 		}
 	}
