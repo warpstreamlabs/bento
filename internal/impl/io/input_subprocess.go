@@ -27,9 +27,9 @@ func subprocInputSpec() *service.ConfigSpec {
 		Categories("Utility").
 		Summary("Executes a command, runs it as a subprocess, and consumes messages from it over stdout.").
 		Description(`
-Messages are consumed according to a specified codec. The command is executed once and if it terminates the input also closes down gracefully. Alternatively, the field `+"`restart_on_exit` can be set to `true`"+` in order to have Bento re-execute the command each time it stops.
+Messages are consumed according to a specified codec. The command is executed once and if it terminates the input also closes down gracefully. Alternatively, the field `+"`restart_on_exit` can be set to `true`"+` in order to have Bento re-execute the command each time it stops. If the command exits with a non-zero status then an error is logged.
 
-The field `+"`max_buffer`"+` defines the maximum message size able to be read from the subprocess. This value should be set significantly above the real expected maximum message size.
+The field `+"`max_buffer`"+` defines the maximum message size able to be read from the subprocess. This value should be set significantly above the real expected maximum message size. When a message is larger, an error is logged and no further messages are read from this execution of the command.
 
 The execution environment of the subprocess is the same as the Bento instance, including environment variables and the current working directory.`).
 		Fields(
@@ -177,6 +177,9 @@ func (s *subprocessReader) Connect(ctx context.Context) error {
 			}
 
 			if err := outScanner.Err(); err != nil {
+				// Nothing reads the pipe from here on, so close it. Otherwise the
+				// subprocess blocks once the pipe is full and never exits.
+				_ = stdout.Close()
 				select {
 				case errChan <- err:
 				case <-s.ctx.Done():
@@ -199,10 +202,22 @@ func (s *subprocessReader) Connect(ctx context.Context) error {
 				case errChan <- err:
 				case <-s.ctx.Done():
 				}
+				// Keep reading, so that the subprocess can still finish its output.
+				_, _ = io.Copy(io.Discard, stderr)
 			}
 		}()
 
 		wg.Wait()
+
+		// Releases the process once it exits. When the input was closed the
+		// process was killed by us, and the error is dropped.
+		if err := cmd.Wait(); err != nil {
+			select {
+			case errChan <- fmt.Errorf("subprocess failed: %w", err):
+			case <-s.ctx.Done():
+			}
+		}
+
 		close(msgChan)
 		close(errChan)
 	}()
