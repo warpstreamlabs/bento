@@ -161,7 +161,7 @@ func (h *httpClientInput) Connect(ctx context.Context) (err error) {
 		return nil
 	}
 
-	res, err := h.client.SendToResponse(context.Background(), h.prevResponse)
+	res, err := h.client.SendToResponse(ctx, h.prevResponse)
 	if err != nil {
 		if strings.Contains(err.Error(), "(Client.Timeout exceeded while awaiting headers)") {
 			err = component.ErrTimeout

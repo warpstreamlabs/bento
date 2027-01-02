@@ -824,6 +824,73 @@ http_client:
 	require.NoError(t, h.WaitForClose(tCtx))
 }
 
+func TestHTTPClientStreamRateLimitWaitEndsOnStop(t *testing.T) {
+	tserve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("foo\n"))
+	}))
+	t.Cleanup(tserve.Close)
+
+	mgr := mock.NewManager()
+	// A saturated rate limit: every access is told to wait a little longer.
+	mgr.RateLimits["saturated"] = mock.RateLimit(func(context.Context) (time.Duration, error) {
+		return 10 * time.Millisecond, nil
+	})
+
+	h, err := mgr.NewInput(parseYAMLInputConf(t, `
+http_client:
+  url: %v/testpost
+  rate_limit: saturated
+  stream:
+    enabled: true
+`, tserve.URL))
+	require.NoError(t, err)
+
+	time.Sleep(50 * time.Millisecond)
+	h.TriggerStopConsuming()
+
+	tCtx, done := context.WithTimeout(t.Context(), 5*time.Second)
+	defer done()
+	require.NoError(t, h.WaitForClose(tCtx), "the input kept waiting on the rate limit after it was stopped")
+}
+
+func TestHTTPClientStreamStopsWhileIdle(t *testing.T) {
+	tserve := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("foo\n"))
+		w.(http.Flusher).Flush()
+		time.Sleep(100 * time.Millisecond) // Connect returns well before the next line is sent.
+		_, _ = w.Write([]byte("bar\n"))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(tserve.Close)
+	t.Cleanup(tserve.CloseClientConnections)
+
+	h, err := mock.NewManager().NewInput(parseYAMLInputConf(t, `
+http_client:
+  url: %v/testpost
+  stream:
+    enabled: true
+`, tserve.URL))
+	require.NoError(t, err)
+
+	tCtx, done := context.WithTimeout(t.Context(), 5*time.Second)
+	defer done()
+
+	for _, exp := range []string{"foo", "bar"} {
+		select {
+		case tran, open := <-h.TransactionChan():
+			require.True(t, open)
+			require.Equal(t, exp, string(tran.Payload.Get(0).AsBytes()))
+			require.NoError(t, tran.Ack(tCtx, nil))
+		case <-tCtx.Done():
+			t.Fatal("timed out waiting for message")
+		}
+	}
+
+	h.TriggerStopConsuming()
+	require.NoError(t, h.WaitForClose(tCtx), "the input kept waiting on the response after it was stopped")
+}
+
 func BenchmarkHTTPClientGETMultipart(b *testing.B) {
 	tCtx, done := context.WithTimeout(context.Background(), time.Second*5)
 	defer done()
